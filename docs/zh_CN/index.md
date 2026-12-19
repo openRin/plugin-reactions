@@ -2,7 +2,7 @@
 
 在文章或独立页面正文末尾渲染轻量的表情互动胶囊栏与可选投喂按钮，支持零额外 D1 RTT 的 SSR 首屏直出与无 Vue 依赖的即时互动。
 
-- **零额外延迟**：配置与计数合并进文章详情页原有的单次 D1 `batch` 查询中随 HTML 一并输出。
+- **零额外延迟与 R2 静态镜像兼容**：配置与计数合并进文章详情页原有的单次 D1 `batch` 查询中随 HTML 一并输出；启用 R2 静态镜像时，前端 Island 会在挂载后自动异步请求实时计数回填，且点赞/取消请求通过 `setCacheScope("none")` 避免触发静态缓存重建。
 - **隐私友好**：仅保存按日轮换的 SHA-256 投票哈希，绝不落库原始访客 IP，并自动清理 7 天前的过期记录。
 - **轻量流畅**：前端采用纯原生 TS Island，支持乐观更新、轻弹动效（自动尊重 `prefers-reduced-motion`）与失败自动回滚。
 - **开箱即用**：内置 3 套表情包预设与 4 种语言翻译，后台提供设置预览卡片与「最受欢迎互动文章」看板组件。
@@ -52,7 +52,7 @@ RIN_PLUGINS="openRin/plugin-reactions#main"
 
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/v1/reactions/:entryId` | 公开 | 返回 `{ counts, total, config }`（`no-store`）。 |
+| `GET /api/v1/reactions/:entryId` | 公开 | 返回 `{ counts, total, config }`（`no-store`），同时供前端 Island 挂载后在 R2 静态镜像下异步回填最新计数。 |
 | `POST /api/v1/reactions/toggle` | 公开（限流） | 接收 `{ entryId, reactionKey, action?: "add" \| "remove" }`，设置 `X-Rin-Cache-Scope: none` 与 `X-Rin-Skip-D1-Bookmark: 1`，返回 `{ counts, count, active }`。 |
 | `GET /api/v1/admin/reactions/config` | `site:manage` | 读取 `site_settings` 中的 `reactions.config`。 |
 | `PUT /api/v1/admin/reactions/config` | `site:manage` | 校验并保存配置（仅允许 `http:`/`https:` 的 `tipUrl`），递增 `cache.epoch` 并设置 `full` 缓存失效。 |

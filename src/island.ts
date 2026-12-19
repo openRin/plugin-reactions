@@ -5,8 +5,11 @@ export interface ReactionsIslandProps {
   counts?: Record<string, number>;
 }
 
-interface ToggleResponsePayload {
+export interface ReactionCountsPayload {
   counts?: Record<string, number>;
+}
+
+interface ToggleResponsePayload extends ReactionCountsPayload {
   count?: number;
   active?: boolean;
 }
@@ -68,6 +71,44 @@ function triggerPop(btn: HTMLButtonElement): void {
   window.setTimeout(clear, 400);
 }
 
+export function applyCountsToButtons(
+  buttons: Iterable<HTMLButtonElement>,
+  counts: Record<string, number>,
+  skipKeys?: ReadonlySet<string>,
+): void {
+  for (const btn of buttons) {
+    const key = btn.dataset.reactionKey ?? "";
+    if (!key || skipKeys?.has(key)) continue;
+    setButtonCount(btn, Number(counts[key] ?? 0));
+  }
+}
+
+export async function hydrateLiveReactionCounts(
+  entryId: number,
+  onCounts: (counts: Record<string, number>) => void,
+  fetchFn?: typeof fetch,
+): Promise<boolean> {
+  const fetcher = fetchFn ?? globalThis.fetch;
+  if (typeof fetcher !== "function") return false;
+  try {
+    const res = await fetcher(`/api/v1/reactions/${entryId}`, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as ReactionCountsPayload;
+    if (!data?.counts || typeof data.counts !== "object" || Array.isArray(data.counts)) {
+      return false;
+    }
+    onCounts(data.counts);
+    return true;
+  } catch {
+    // Silently ignore hydration failures so reading is never disrupted
+    return false;
+  }
+}
+
 export async function mountReactionsIsland(
   root: HTMLElement,
   props: ReactionsIslandProps,
@@ -97,12 +138,8 @@ export async function mountReactionsIsland(
 
   const inFlight = new Set<string>();
 
-  const applyCountsMap = (counts: Record<string, number>) => {
-    for (const btn of buttons) {
-      const key = btn.dataset.reactionKey ?? "";
-      if (!key) continue;
-      setButtonCount(btn, Number(counts[key] ?? 0));
-    }
+  const applyCountsMap = (counts: Record<string, number>, skipInFlight = false) => {
+    applyCountsToButtons(buttons, counts, skipInFlight ? inFlight : undefined);
   };
 
   container.addEventListener("click", (event) => {
@@ -157,6 +194,10 @@ export async function mountReactionsIsland(
       .finally(() => {
         inFlight.delete(reactionKey);
       });
+  });
+
+  void hydrateLiveReactionCounts(entryId, (counts) => {
+    applyCountsMap(counts, true);
   });
 }
 
