@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 2,
+  "id": "reactions",
+  "kind": "plugin",
+  "name": "Post Reactions",
+  "version": "1.0.0",
+  "author": "openRin",
+  "description": "Lightweight emoji post reactions & tipping pill bar with zero-extra-RTT SSR",
+  "i18n": {
+    "en": {
+      "name": "Post Reactions",
+      "description": "Lightweight emoji post reactions & tipping pill bar with zero-extra-RTT SSR"
+    },
+    "zh-CN": {
+      "name": "文章表情互动",
+      "description": "轻量级文章表情互动与投喂胶囊栏，支持零额外 RTT 的 SSR 渲染"
+    },
+    "zh-TW": {
+      "name": "文章表情互動",
+      "description": "輕量級文章表情互動與投餵膠囊列，支援零額外 RTT 的 SSR 渲染"
+    },
+    "ja": {
+      "name": "記事リアクション",
+      "description": "追加 RTT ゼロの SSR に対応した軽量な絵文字リアクション＆応援チップバー"
+    }
+  },
+  "defaultEnabled": true,
+  "server": "./src/server.ts",
+  "ssr": "./src/ssr.tsx",
+  "admin": "./src/admin.ts",
+  "styles": "./src/styles.less",
+  "migrations": "./src/migrations.ts",
+  "islands": {
+    "reactions": "./src/island.ts"
+  },
+  "serverCapabilities": {
+    "routes": ["/v1/reactions", "/v1/admin/reactions"],
+    "publicReadRoutes": ["/v1/reactions"]
+  }
+}

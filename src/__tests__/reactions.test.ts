@@ -1,0 +1,518 @@
+import { Database } from "bun:sqlite";
+import { describe, expect, it } from "bun:test";
+import { Router } from "@openrin/contracts/router";
+import { renderNode, type SsrNode } from "@openrin/jsx";
+import { createKernel } from "@openrin/plugin-kernel";
+import type {
+  SsrPageBatchContributor,
+  SsrRegistryService,
+  SsrSlotProvider,
+} from "@openrin/plugin-kernel/ssr";
+import type { ServerEnv } from "@openrin/server";
+import { CACHE_SCOPE_HEADER, D1_SKIP_BOOKMARK_HEADER } from "@openrin/server/cache-scope";
+import { AppError } from "@openrin/server/errors";
+import { REACTIONS_ADMIN_DICTIONARIES } from "../i18n/index.ts";
+import { REACTION_PRESETS, getPresetItems, isReactionKeyInPreset } from "../lib/presets.ts";
+import {
+  DEFAULT_REACTIONS_CONFIG,
+  REACTIONS_EXTRAS_KEY,
+  REACTIONS_SETTING_KEY,
+  isSafeHttpUrl,
+} from "../lib/types.ts";
+import { REACTIONS_MIGRATIONS } from "../migrations.ts";
+import { computeVoterHash } from "../server/hash.ts";
+import { createAdminReactionsRoutes } from "../server/routes-admin.ts";
+import { createPublicReactionsRoutes } from "../server/routes-public.ts";
+import { toggleReactionVote } from "../server/storage.ts";
+import { reactionsSsrPlugin } from "../ssr.tsx";
+
+function createSqliteD1(options?: { withEntries?: boolean; withMigrations?: boolean }) {
+  const raw = new Database(":memory:");
+  raw.exec(`
+    CREATE TABLE site_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      is_public INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
+  if (options?.withEntries) {
+    raw.exec(`
+      CREATE TABLE entries (
+        id INTEGER PRIMARY KEY,
+        slug TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'post',
+        status TEXT NOT NULL DEFAULT 'published'
+      );
+      CREATE TABLE entry_translations (
+        id INTEGER PRIMARY KEY,
+        entry_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+  }
+
+  if (options?.withMigrations !== false) {
+    for (const m of REACTIONS_MIGRATIONS) {
+      raw.exec(m.sql);
+    }
+  }
+
+  const wrapStatement = (sql: string, args: unknown[] = []) => ({
+    bind: (...next: unknown[]) => wrapStatement(sql, next),
+    async first<T>() {
+      return (raw.query(sql).get(...(args as never[])) as T | null) ?? null;
+    },
+    async all<T>() {
+      const results = raw.query(sql).all(...(args as never[])) as T[];
+      return { results, success: true };
+    },
+    async run() {
+      raw.query(sql).run(...(args as never[]));
+      return { success: true };
+    },
+  });
+
+  const d1 = {
+    prepare: (sql: string) => wrapStatement(sql),
+    async batch(stmts: Array<{ all: () => Promise<unknown> }>) {
+      const out = [];
+      for (const stmt of stmts) {
+        out.push(await stmt.all());
+      }
+      return out;
+    },
+  } as unknown as D1Database;
+
+  return { d1, raw };
+}
+
+function createTestApp(
+  d1: D1Database,
+  role: "admin" | "editor" | "user" | null = null,
+) {
+  const root = new Router<ServerEnv>();
+  root.onError((err, c) => {
+    if (err instanceof AppError) {
+      return c.json({ error: { code: err.code, message: err.message } }, err.status as never);
+    }
+    return c.json({ error: { code: "INTERNAL", message: String(err) } }, 500);
+  });
+  root.use("*", async (c, next) => {
+    c.set("rawDb", d1);
+    c.set(
+      "user",
+      role
+        ? {
+            id: 1,
+            username: role,
+            displayName: role,
+            email: null,
+            avatarUrl: null,
+            role,
+            status: "active",
+            createdAt: "2026-04-01T00:00:00Z",
+          }
+        : null,
+    );
+    await next();
+  });
+  root.route("/v1/reactions", createPublicReactionsRoutes());
+  root.route("/v1/admin/reactions", createAdminReactionsRoutes());
+  return root;
+}
+
+describe("migrations and presets", () => {
+  it("creates entry_reactions, entry_reaction_votes, and both indexes cleanly", () => {
+    const { raw } = createSqliteD1({ withMigrations: true });
+    const tables = raw
+      .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all() as Array<{ name: string }>;
+    const names = tables.map((t) => t.name);
+    expect(names).toContain("entry_reactions");
+    expect(names).toContain("entry_reaction_votes");
+
+    const indexes = raw
+      .query("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .all() as Array<{ name: string }>;
+    const indexNames = indexes.map((i) => i.name);
+    expect(indexNames).toContain("idx_entry_reactions_count");
+    expect(indexNames).toContain("idx_entry_reaction_votes_day_bucket");
+  });
+
+  it("defines geek, feed, and minimal presets with strict key membership", () => {
+    expect(getPresetItems("geek").map((i) => i.key)).toEqual([
+      "like",
+      "fire",
+      "insight",
+      "celebrate",
+      "love",
+    ]);
+    expect(getPresetItems("feed").map((i) => i.key)).toEqual([
+      "fish",
+      "coffee",
+      "star",
+      "heart",
+      "clap",
+    ]);
+    expect(getPresetItems("minimal").map((i) => i.key)).toEqual(["love", "like", "spark"]);
+    expect(isReactionKeyInPreset("geek", "like")).toBe(true);
+    expect(isReactionKeyInPreset("geek", "fish")).toBe(false);
+    expect(isReactionKeyInPreset("minimal", "spark")).toBe(true);
+    expect(isSafeHttpUrl("https://example.com/tip")).toBe(true);
+    expect(isSafeHttpUrl("http://example.com/tip")).toBe(true);
+    expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeHttpUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(REACTION_PRESETS.feed[0]?.emoji).toBe("🐟");
+  });
+});
+
+describe("public reactions API", () => {
+  it("handles idempotent add/remove, never drops below 0, sets no-cache headers, and stores only SHA-256 voter hashes", async () => {
+    const { d1, raw } = createSqliteD1();
+    const app = createTestApp(d1, null);
+    const clientIp = "203.0.113.42";
+
+    const addRes1 = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": clientIp,
+          "user-agent": "TestBrowser/1.0",
+        },
+        body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "add" }),
+      }),
+    );
+    expect(addRes1.status).toBe(200);
+    expect(addRes1.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
+    expect(addRes1.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
+    expect(await addRes1.json()).toEqual({ counts: { like: 1 }, count: 1, active: true });
+
+    // Repeat add by same voter on same day is idempotent
+    const addRes2 = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": clientIp,
+          "user-agent": "TestBrowser/1.0",
+        },
+        body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "add" }),
+      }),
+    );
+    expect(await addRes2.json()).toEqual({ counts: { like: 1 }, count: 1, active: true });
+
+    // Second unique voter increments count to 2
+    const otherRes = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": "198.51.100.7",
+          "user-agent": "OtherBrowser/2.0",
+        },
+        body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "add" }),
+      }),
+    );
+    expect(await otherRes.json()).toEqual({ counts: { like: 2 }, count: 2, active: true });
+
+    // Raw IP must never be stored in entry_reaction_votes
+    const voteRows = raw
+      .query("SELECT voter_hash FROM entry_reaction_votes")
+      .all() as Array<{ voter_hash: string }>;
+    expect(voteRows.length).toBe(2);
+    for (const row of voteRows) {
+      expect(row.voter_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.voter_hash).not.toContain(clientIp);
+      expect(row.voter_hash).not.toContain("198.51.100.7");
+    }
+
+    // Remove twice is idempotent
+    const remRes1 = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": clientIp,
+          "user-agent": "TestBrowser/1.0",
+        },
+        body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "remove" }),
+      }),
+    );
+    expect(await remRes1.json()).toEqual({ counts: { like: 1 }, count: 1, active: false });
+
+    const remRes2 = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": clientIp,
+          "user-agent": "TestBrowser/1.0",
+        },
+        body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "remove" }),
+      }),
+    );
+    expect(await remRes2.json()).toEqual({ counts: { like: 1 }, count: 1, active: false });
+
+    // GET /v1/reactions/:entryId returns counts, total, and config
+    const getRes = await app.fetch(new Request("http://test/v1/reactions/101"));
+    expect(getRes.status).toBe(200);
+    const body = (await getRes.json()) as {
+      counts: Record<string, number>;
+      total: number;
+      config: typeof DEFAULT_REACTIONS_CONFIG;
+    };
+    expect(body.counts).toEqual({ like: 1 });
+    expect(body.total).toBe(1);
+    expect(body.config).toEqual(DEFAULT_REACTIONS_CONFIG);
+  });
+
+  it("rejects reactionKey outside the active preset and prunes stale vote buckets", async () => {
+    const { d1, raw } = createSqliteD1();
+    const app = createTestApp(d1, null);
+
+    const invalidRes = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entryId: 1, reactionKey: "fish", action: "add" }),
+      }),
+    );
+    expect(invalidRes.status).toBe(400);
+
+    // Seed an old vote row and confirm opportunistic pruning removes it
+    raw
+      .prepare(
+        "INSERT INTO entry_reaction_votes (entry_id, reaction_key, voter_hash, day_bucket, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(99, "like", "oldhash", "2020-01-01", "2020-01-01T00:00:00Z");
+
+    const voterHash = await computeVoterHash("1.2.3.4", "UA", "2026-12-19");
+    await toggleReactionVote(d1, {
+      entryId: 99,
+      reactionKey: "fire",
+      voterHash,
+      dayBucket: "2026-12-19",
+      cutoffDayBucket: "2026-12-12",
+      action: "add",
+      prune: true,
+    });
+
+    const stale = raw
+      .query("SELECT * FROM entry_reaction_votes WHERE day_bucket = '2020-01-01'")
+      .all();
+    expect(stale.length).toBe(0);
+  });
+});
+
+describe("admin reactions API", () => {
+  it("enforces site:manage for config and rejects unsafe tipUrl schemes", async () => {
+    const { d1, raw } = createSqliteD1();
+    expect((await createTestApp(d1, null).fetch(new Request("http://test/v1/admin/reactions/config"))).status).toBe(401);
+    expect((await createTestApp(d1, "user").fetch(new Request("http://test/v1/admin/reactions/config"))).status).toBe(403);
+
+    const adminApp = createTestApp(d1, "admin");
+    const badUrlRes = await adminApp.fetch(
+      new Request("http://test/v1/admin/reactions/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabledOnPosts: true,
+          enabledOnPages: false,
+          preset: "feed",
+          promptText: "Hi",
+          tipUrl: "javascript:alert(1)",
+          tipLabel: "Tip",
+        }),
+      }),
+    );
+    expect(badUrlRes.status).toBe(400);
+
+    const payload = {
+      enabledOnPosts: true,
+      enabledOnPages: true,
+      preset: "feed",
+      promptText: "喜欢的话投喂一下吧",
+      tipUrl: "https://example.com/sponsor",
+      tipLabel: "投喂小鱼干",
+    };
+    const putRes = await adminApp.fetch(
+      new Request("http://test/v1/admin/reactions/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    );
+    expect(putRes.status).toBe(200);
+    expect(putRes.headers.get(CACHE_SCOPE_HEADER)).toBe("full");
+    expect(await putRes.json()).toEqual(payload);
+
+    const saved = raw
+      .query("SELECT value_json FROM site_settings WHERE key = ?")
+      .get(REACTIONS_SETTING_KEY) as { value_json: string } | null;
+    expect(JSON.parse(saved?.value_json ?? "{}")).toEqual(payload);
+
+    const epoch = raw
+      .query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'")
+      .get() as { value_json: string } | null;
+    expect(Number(epoch?.value_json)).toBeGreaterThanOrEqual(2);
+  });
+
+  it("returns top 10 reacted entries joined with entries/entry_translations and falls back cleanly", async () => {
+    const { d1, raw } = createSqliteD1({ withEntries: true });
+    raw.exec(`
+      INSERT INTO entries (id, slug, type, status) VALUES (1, 'hello', 'post', 'published');
+      INSERT INTO entries (id, slug, type, status) VALUES (2, 'about', 'page', 'published');
+      INSERT INTO entry_translations (id, entry_id, title, sort_order) VALUES (1, 1, 'Hello World', 0);
+      INSERT INTO entry_reactions (entry_id, reaction_key, count, updated_at) VALUES (1, 'like', 5, '2026-12-19T00:00:00Z');
+      INSERT INTO entry_reactions (entry_id, reaction_key, count, updated_at) VALUES (1, 'fire', 3, '2026-12-19T01:00:00Z');
+      INSERT INTO entry_reactions (entry_id, reaction_key, count, updated_at) VALUES (2, 'love', 10, '2026-12-19T02:00:00Z');
+    `);
+
+    const app = createTestApp(d1, "admin");
+    const res = await app.fetch(new Request("http://test/v1/admin/reactions/top"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      items: Array<{ entryId: number; title: string; slug: string; type: string; totalCount: number }>;
+    };
+    expect(body.items.length).toBe(2);
+    expect(body.items[0]?.entryId).toBe(2);
+    expect(body.items[0]?.title).toBe("about");
+    expect(body.items[0]?.type).toBe("page");
+    expect(body.items[0]?.totalCount).toBe(10);
+    expect(body.items[1]?.entryId).toBe(1);
+    expect(body.items[1]?.title).toBe("Hello World");
+    expect(body.items[1]?.totalCount).toBe(8);
+
+    // Fallback without entries table
+    const fallbackDb = createSqliteD1({ withEntries: false });
+    fallbackDb.raw.exec(`
+      INSERT INTO entry_reactions (entry_id, reaction_key, count, updated_at) VALUES (42, 'like', 7, '2026-12-19T00:00:00Z');
+    `);
+    const fbRes = await createTestApp(fallbackDb.d1, "admin").fetch(
+      new Request("http://test/v1/admin/reactions/top"),
+    );
+    expect(fbRes.status).toBe(200);
+    const fbBody = (await fbRes.json()) as { items: Array<{ entryId: number; title: string; totalCount: number }> };
+    expect(fbBody.items[0]?.title).toBe("#42");
+    expect(fbBody.items[0]?.totalCount).toBe(7);
+  });
+});
+
+describe("reactionsSsrPlugin and i18n", () => {
+  it("piggybacks config and counts via extendPageBatch('entry') and renders entry:after-prose pill bar + island", () => {
+    const slots = new Map<string, SsrSlotProvider[]>();
+    const batchContributors = new Map<string, SsrPageBatchContributor[]>();
+    const registry: SsrRegistryService = {
+      addPage: () => () => {},
+      addSlot(slot, provider) {
+        const list = slots.get(slot) ?? [];
+        list.push(provider);
+        slots.set(slot, list);
+        return () => {};
+      },
+      addNavItem: () => () => {},
+      addLiveFragment: () => () => {},
+      registerEnhancerTrigger: () => () => {},
+      extendPageBatch(kind, contributor) {
+        const list = batchContributors.get(kind) ?? [];
+        list.push(contributor);
+        batchContributors.set(kind, list);
+        return () => {};
+      },
+    };
+
+    const kernel = createKernel();
+    kernel.provide("ssr", registry);
+    kernel.plugin(reactionsSsrPlugin);
+
+    const mockDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({ sql, args }),
+      }),
+    };
+    const contrib = batchContributors.get("entry")![0]!({
+      db: mockDb as never,
+      params: { subQuery: "(SELECT id FROM entries WHERE slug = ?)", bindArgs: ["demo"] },
+    });
+    expect(contrib?.statements?.length).toBe(2);
+
+    const state: Record<string, unknown> = {
+      entry: { id: 7, slug: "demo", type: "post" },
+    };
+    contrib?.parse?.(
+      [
+        {
+          results: [
+            {
+              value_json: JSON.stringify({
+                enabledOnPosts: true,
+                enabledOnPages: false,
+                preset: "feed",
+                promptText: "Leave <script>hi</script>",
+                tipUrl: "https://example.com/fish",
+                tipLabel: "投喂",
+              }),
+            },
+          ],
+        } as never,
+        {
+          results: [
+            { reaction_key: "fish", count: 4 },
+            { reaction_key: "coffee", count: 2 },
+          ],
+        } as never,
+      ],
+      state,
+    );
+
+    const extras = (state.extras as Record<string, unknown>)[REACTIONS_EXTRAS_KEY] as {
+      counts: Record<string, number>;
+    };
+    expect(extras.counts).toEqual({ fish: 4, coffee: 2 });
+
+    const islandsCalled: Array<{ name: string; props: Record<string, unknown> }> = [];
+    const node = slots.get("entry:after-prose")![0]!({
+      mode: "entry",
+      url: new URL("https://blog.example.com/post/demo"),
+      site: { locale: "zh-CN", defaultLocale: "zh-CN" },
+      model: state,
+      config: {},
+      renderIsland: (call) => {
+        islandsCalled.push({ name: call.name, props: call.props });
+        return null;
+      },
+    }) as SsrNode;
+
+    const html = renderNode(node);
+    expect(html).toContain("rin-reactions");
+    expect(html).toContain("🐟");
+    expect(html).toContain(">4<");
+    expect(html).toContain("https://example.com/fish");
+    expect(html).toContain("&lt;script&gt;hi&lt;/script&gt;");
+    expect(html).not.toContain("<script>hi</script>");
+    expect(islandsCalled[0]?.name).toBe("reactions:reactions");
+    expect(islandsCalled[0]?.props.entryId).toBe(7);
+
+    // Gated off on standalone pages
+    const pageNode = slots.get("entry:after-prose")![0]!({
+      mode: "entry",
+      url: new URL("https://blog.example.com/about"),
+      site: { locale: "en", defaultLocale: "en" },
+      model: { ...state, entry: { id: 8, slug: "about", type: "page" } },
+      config: {},
+      renderIsland: () => null,
+    });
+    expect(pageNode).toBeNull();
+  });
+
+  it("keeps 4-locale admin dictionaries in exact key parity", () => {
+    const enKeys = Object.keys(REACTIONS_ADMIN_DICTIONARIES.en.reactions).sort();
+    for (const locale of ["zh-CN", "zh-TW", "ja"] as const) {
+      expect(Object.keys(REACTIONS_ADMIN_DICTIONARIES[locale].reactions).sort()).toEqual(enKeys);
+    }
+  });
+});
