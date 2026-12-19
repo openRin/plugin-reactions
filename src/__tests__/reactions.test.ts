@@ -19,6 +19,10 @@ import {
   REACTIONS_SETTING_KEY,
   isSafeHttpUrl,
 } from "../lib/types.ts";
+import {
+  applyCountsToButtons,
+  hydrateLiveReactionCounts,
+} from "../island.ts";
 import { REACTIONS_MIGRATIONS } from "../migrations.ts";
 import { computeVoterHash } from "../server/hash.ts";
 import { createAdminReactionsRoutes } from "../server/routes-admin.ts";
@@ -514,5 +518,85 @@ describe("reactionsSsrPlugin and i18n", () => {
     for (const locale of ["zh-CN", "zh-TW", "ja"] as const) {
       expect(Object.keys(REACTIONS_ADMIN_DICTIONARIES[locale].reactions).sort()).toEqual(enKeys);
     }
+  });
+});
+
+function createMockReactionButton(key: string, initialCount: number) {
+  const countEl = {
+    textContent: String(initialCount),
+    hidden: initialCount <= 0,
+  };
+  const button = {
+    dataset: { reactionKey: key },
+    querySelector(selector: string) {
+      return selector === "[data-rin-reaction-count]" ? countEl : null;
+    },
+  } as unknown as HTMLButtonElement;
+  return { button, countEl };
+}
+
+describe("live count hydration under R2 static mirror", () => {
+  it("updates stale SSR counts from GET /api/v1/reactions/:entryId with same-origin credentials and skips inFlight keys", async () => {
+    const like = createMockReactionButton("like", 2); // optimistic click in flight
+    const fire = createMockReactionButton("fire", 1); // stale SSR count
+    const love = createMockReactionButton("love", 4); // stale SSR count dropped to 0
+    const buttons = [like.button, fire.button, love.button];
+    const inFlight = new Set(["like"]);
+
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response(JSON.stringify({ counts: { like: 99, fire: 7 }, total: 106 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const ok = await hydrateLiveReactionCounts(
+      42,
+      (counts) => applyCountsToButtons(buttons, counts, inFlight),
+      mockFetch,
+    );
+
+    expect(ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("/api/v1/reactions/42");
+    expect(calls[0]?.init?.credentials).toBe("same-origin");
+    // inFlight key must not be overwritten by hydration response
+    expect(like.countEl.textContent).toBe("2");
+    expect(like.countEl.hidden).toBe(false);
+    // stale keys update to live server counts (and omitted key resets to 0 / hidden)
+    expect(fire.countEl.textContent).toBe("7");
+    expect(fire.countEl.hidden).toBe(false);
+    expect(love.countEl.textContent).toBe("0");
+    expect(love.countEl.hidden).toBe(true);
+  });
+
+  it("ignores network errors and non-OK responses silently without mutating counts", async () => {
+    const like = createMockReactionButton("like", 3);
+    const buttons = [like.button];
+    const inFlight = new Set<string>();
+
+    const failingFetch = (async () => {
+      throw new Error("network down");
+    }) as unknown as typeof fetch;
+    expect(
+      await hydrateLiveReactionCounts(
+        42,
+        (counts) => applyCountsToButtons(buttons, counts, inFlight),
+        failingFetch,
+      ),
+    ).toBe(false);
+    expect(like.countEl.textContent).toBe("3");
+
+    const httpErrorFetch = (async () => new Response("error", { status: 503 })) as unknown as typeof fetch;
+    expect(
+      await hydrateLiveReactionCounts(
+        42,
+        (counts) => applyCountsToButtons(buttons, counts, inFlight),
+        httpErrorFetch,
+      ),
+    ).toBe(false);
+    expect(like.countEl.textContent).toBe("3");
   });
 });
