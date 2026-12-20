@@ -7,6 +7,12 @@ Render a lightweight emoji reaction pill bar and optional support link below art
 - **Instant Feedback**: Optimistic updates with a gentle pop animation (`prefers-reduced-motion` aware) and silent rollback on error.
 - **Ready Out of the Box**: Includes 3 preset emoji packs, 4-locale i18n, a live-preview Settings card, and a Top Reacted Posts dashboard widget.
 
+## Preview
+
+![Emoji post reactions pill bar and tipping button rendered below article prose](/screenshots/plugin-reactions-public.webp)
+
+![Post Reactions admin settings with preset selector and live pill bar preview](/screenshots/plugin-reactions-admin.webp)
+
 ## Installation & Configuration
 
 1. Add the repository to `RIN_PLUGINS` in your deployment environment (or install via Community Plugins):

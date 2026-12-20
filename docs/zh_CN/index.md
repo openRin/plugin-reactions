@@ -7,6 +7,12 @@
 - **轻量流畅**：前端采用纯原生 TS Island，支持乐观更新、轻弹动效（自动尊重 `prefers-reduced-motion`）与失败自动回滚。
 - **开箱即用**：内置 3 套表情包预设与 4 种语言翻译，后台提供设置预览卡片与「最受欢迎互动文章」看板组件。
 
+## 界面预览
+
+![文章正文末尾的表情互动胶囊栏与请喝咖啡支持按钮](/screenshots/plugin-reactions-public.webp)
+
+![文章表情互动后台配置面板，支持预设切换与实时胶囊栏预览](/screenshots/plugin-reactions-admin.webp)
+
 ## 安装与配置
 
 1. 在站点部署环境变量 `RIN_PLUGINS` 中引入本仓库（或在管理后台社区插件页安装）：
