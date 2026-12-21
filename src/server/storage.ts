@@ -1,12 +1,12 @@
 import { upsertSiteSettingsWithEpochBump } from "@openrin/core";
 import {
   DEFAULT_REACTIONS_CONFIG,
-  REACTIONS_SETTING_KEY,
-  type ReactionsConfig,
-  type TopReactedEntryDTO,
   normalizeReactionsConfig,
   parseReactionsConfigJson,
+  REACTIONS_SETTING_KEY,
+  type ReactionsConfig,
   rowsToCountsMap,
+  type TopReactedEntryDTO,
 } from "../lib/types.ts";
 
 interface ReactionCountRow {
@@ -123,7 +123,9 @@ export async function toggleReactionVote(
 
   if (params.prune) {
     stmts.push(
-      db.prepare("DELETE FROM entry_reaction_votes WHERE day_bucket < ?").bind(params.cutoffDayBucket),
+      db
+        .prepare("DELETE FROM entry_reaction_votes WHERE day_bucket < ?")
+        .bind(params.cutoffDayBucket),
     );
   }
 

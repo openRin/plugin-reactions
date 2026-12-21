@@ -45,7 +45,12 @@ export const REACTION_PRESETS: Readonly<Record<ReactionPresetId, readonly Reacti
     {
       key: "fish",
       emoji: "🐟",
-      labels: { en: "Treat Fish", "zh-CN": "投喂小鱼干", "zh-TW": "投餵小魚乾", ja: "お魚をあげる" },
+      labels: {
+        en: "Treat Fish",
+        "zh-CN": "投喂小鱼干",
+        "zh-TW": "投餵小魚乾",
+        ja: "お魚をあげる",
+      },
     },
     {
       key: "coffee",

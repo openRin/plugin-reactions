@@ -6,9 +6,7 @@ const ReactionsSettingsSection = defineAsyncComponent(
   () => import("./admin/ReactionsSettingsSection.vue"),
 );
 
-const TopReactionsWidget = defineAsyncComponent(
-  () => import("./admin/TopReactionsWidget.vue"),
-);
+const TopReactionsWidget = defineAsyncComponent(() => import("./admin/TopReactionsWidget.vue"));
 
 export const reactionsAdminPlugin = defineAdminPlugin({
   id: "reactions",

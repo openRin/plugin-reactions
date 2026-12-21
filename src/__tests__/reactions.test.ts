@@ -12,17 +12,14 @@ import type { ServerEnv } from "@openrin/server";
 import { CACHE_SCOPE_HEADER, D1_SKIP_BOOKMARK_HEADER } from "@openrin/server/cache-scope";
 import { AppError } from "@openrin/server/errors";
 import { REACTIONS_ADMIN_DICTIONARIES } from "../i18n/index.ts";
-import { REACTION_PRESETS, getPresetItems, isReactionKeyInPreset } from "../lib/presets.ts";
+import { applyCountsToButtons, hydrateLiveReactionCounts } from "../island.ts";
+import { getPresetItems, isReactionKeyInPreset, REACTION_PRESETS } from "../lib/presets.ts";
 import {
   DEFAULT_REACTIONS_CONFIG,
+  isSafeHttpUrl,
   REACTIONS_EXTRAS_KEY,
   REACTIONS_SETTING_KEY,
-  isSafeHttpUrl,
 } from "../lib/types.ts";
-import {
-  applyCountsToButtons,
-  hydrateLiveReactionCounts,
-} from "../island.ts";
 import { REACTIONS_MIGRATIONS } from "../migrations.ts";
 import { computeVoterHash } from "../server/hash.ts";
 import { createAdminReactionsRoutes } from "../server/routes-admin.ts";
@@ -93,10 +90,7 @@ function createSqliteD1(options?: { withEntries?: boolean; withMigrations?: bool
   return { d1, raw };
 }
 
-function createTestApp(
-  d1: D1Database,
-  role: "admin" | "editor" | "user" | null = null,
-) {
+function createTestApp(d1: D1Database, role: "admin" | "editor" | "user" | null = null) {
   const root = new Router<ServerEnv>();
   root.onError((err, c) => {
     if (err instanceof AppError) {
@@ -224,9 +218,9 @@ describe("public reactions API", () => {
     expect(await otherRes.json()).toEqual({ counts: { like: 2 }, count: 2, active: true });
 
     // Raw IP must never be stored in entry_reaction_votes
-    const voteRows = raw
-      .query("SELECT voter_hash FROM entry_reaction_votes")
-      .all() as Array<{ voter_hash: string }>;
+    const voteRows = raw.query("SELECT voter_hash FROM entry_reaction_votes").all() as Array<{
+      voter_hash: string;
+    }>;
     expect(voteRows.length).toBe(2);
     for (const row of voteRows) {
       expect(row.voter_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -315,8 +309,14 @@ describe("public reactions API", () => {
 describe("admin reactions API", () => {
   it("enforces site:manage for config and rejects unsafe tipUrl schemes", async () => {
     const { d1, raw } = createSqliteD1();
-    expect((await createTestApp(d1, null).fetch(new Request("http://test/v1/admin/reactions/config"))).status).toBe(401);
-    expect((await createTestApp(d1, "user").fetch(new Request("http://test/v1/admin/reactions/config"))).status).toBe(403);
+    expect(
+      (await createTestApp(d1, null).fetch(new Request("http://test/v1/admin/reactions/config")))
+        .status,
+    ).toBe(401);
+    expect(
+      (await createTestApp(d1, "user").fetch(new Request("http://test/v1/admin/reactions/config")))
+        .status,
+    ).toBe(403);
 
     const adminApp = createTestApp(d1, "admin");
     const badUrlRes = await adminApp.fetch(
@@ -380,7 +380,13 @@ describe("admin reactions API", () => {
     const res = await app.fetch(new Request("http://test/v1/admin/reactions/top"));
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      items: Array<{ entryId: number; title: string; slug: string; type: string; totalCount: number }>;
+      items: Array<{
+        entryId: number;
+        title: string;
+        slug: string;
+        type: string;
+        totalCount: number;
+      }>;
     };
     expect(body.items.length).toBe(2);
     expect(body.items[0]?.entryId).toBe(2);
@@ -400,7 +406,9 @@ describe("admin reactions API", () => {
       new Request("http://test/v1/admin/reactions/top"),
     );
     expect(fbRes.status).toBe(200);
-    const fbBody = (await fbRes.json()) as { items: Array<{ entryId: number; title: string; totalCount: number }> };
+    const fbBody = (await fbRes.json()) as {
+      items: Array<{ entryId: number; title: string; totalCount: number }>;
+    };
     expect(fbBody.items[0]?.title).toBe("#42");
     expect(fbBody.items[0]?.totalCount).toBe(7);
   });
@@ -589,7 +597,8 @@ describe("live count hydration under R2 static mirror", () => {
     ).toBe(false);
     expect(like.countEl.textContent).toBe("3");
 
-    const httpErrorFetch = (async () => new Response("error", { status: 503 })) as unknown as typeof fetch;
+    const httpErrorFetch = (async () =>
+      new Response("error", { status: 503 })) as unknown as typeof fetch;
     expect(
       await hydrateLiveReactionCounts(
         42,
