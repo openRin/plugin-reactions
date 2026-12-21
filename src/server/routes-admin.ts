@@ -1,7 +1,6 @@
 import { Router } from "@openrin/contracts/router";
 import type { ServerEnv } from "@openrin/server";
 import { requireAnyPermission, requirePermission } from "@openrin/server/auth";
-import { setCacheScope } from "@openrin/server/cache-scope";
 import { validateJson } from "@openrin/server/errors";
 import { type ReactionsConfigInput, ReactionsConfigSchema } from "../lib/types.ts";
 import { registerReactionsServerErrors } from "./errors.ts";
@@ -23,7 +22,6 @@ export function createAdminReactionsRoutes() {
     async (c) => {
       const input = c.req.valid<ReactionsConfigInput>("json");
       const saved = await writeReactionsConfig(c.get("rawDb"), input);
-      setCacheScope(c, "full");
       return c.json(saved);
     },
   );

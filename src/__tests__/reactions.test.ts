@@ -9,7 +9,6 @@ import type {
   SsrSlotProvider,
 } from "@openrin/plugin-kernel/ssr";
 import type { ServerEnv } from "@openrin/server";
-import { CACHE_SCOPE_HEADER, D1_SKIP_BOOKMARK_HEADER } from "@openrin/server/cache-scope";
 import { AppError } from "@openrin/server/errors";
 import { REACTIONS_ADMIN_DICTIONARIES } from "../i18n/index.ts";
 import { applyCountsToButtons, hydrateLiveReactionCounts } from "../island.ts";
@@ -185,8 +184,7 @@ describe("public reactions API", () => {
       }),
     );
     expect(addRes1.status).toBe(200);
-    expect(addRes1.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
-    expect(addRes1.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
+    expect(addRes1.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
     expect(await addRes1.json()).toEqual({ counts: { like: 1 }, count: 1, active: true });
 
     // Repeat add by same voter on same day is idempotent
@@ -351,7 +349,6 @@ describe("admin reactions API", () => {
       }),
     );
     expect(putRes.status).toBe(200);
-    expect(putRes.headers.get(CACHE_SCOPE_HEADER)).toBe("full");
     expect(await putRes.json()).toEqual(payload);
 
     const saved = raw

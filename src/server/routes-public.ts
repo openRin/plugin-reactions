@@ -1,6 +1,5 @@
 import { Router } from "@openrin/contracts/router";
 import type { ServerEnv } from "@openrin/server";
-import { setCacheScope, skipD1Bookmark } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { parseIdParam } from "@openrin/server/utils";
@@ -39,8 +38,7 @@ export function createPublicReactionsRoutes() {
     rateLimit({ scope: "reactions:toggle", limit: 60, windowSec: 60 }),
     validateJson(ToggleReactionSchema, "reactions.invalidPayload"),
     async (c) => {
-      setCacheScope(c, "none");
-      skipD1Bookmark(c);
+      c.header("X-Rin-Skip-D1-Bookmark", "1");
 
       const db = c.get("rawDb");
       const input = c.req.valid<ToggleReactionInput>("json");
