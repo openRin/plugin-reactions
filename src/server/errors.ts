@@ -40,10 +40,7 @@ type _AssertZhTwErrors = AssertExactFlatKeys<
   typeof REACTIONS_ERRORS_EN,
   typeof REACTIONS_ERRORS_ZH_TW
 >;
-type _AssertJaErrors = AssertExactFlatKeys<
-  typeof REACTIONS_ERRORS_EN,
-  typeof REACTIONS_ERRORS_JA
->;
+type _AssertJaErrors = AssertExactFlatKeys<typeof REACTIONS_ERRORS_EN, typeof REACTIONS_ERRORS_JA>;
 
 export type _ReactionsServerErrorParityChecked = [
   _AssertZhCnErrors,

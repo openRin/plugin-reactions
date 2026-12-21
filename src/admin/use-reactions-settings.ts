@@ -2,18 +2,18 @@ import { toastApiError, useAdminI18n } from "@openrin/admin-runtime";
 import { toast } from "@openrin/ui";
 import { computed, onMounted, ref } from "vue";
 import {
-  type ReactionPresetId,
   getDefaultPromptText,
   getDefaultTipLabel,
   getPresetItems,
   getReactionLabel,
+  type ReactionPresetId,
 } from "../lib/presets.ts";
 import {
   DEFAULT_REACTIONS_CONFIG,
-  type ReactionsConfig,
   isOptionalSafeHttpUrl,
   isReactionPresetId,
   isSafeHttpUrl,
+  type ReactionsConfig,
 } from "../lib/types.ts";
 import { reactionsApi } from "./api.ts";
 
@@ -82,9 +82,7 @@ export function useReactionsSettings() {
   );
 
   const previewTipVisible = computed(() => isSafeHttpUrl(tipUrl.value));
-  const previewTipLabel = computed(
-    () => tipLabel.value.trim() || getDefaultTipLabel(locale.value),
-  );
+  const previewTipLabel = computed(() => tipLabel.value.trim() || getDefaultTipLabel(locale.value));
 
   function setPreset(value: string) {
     if (isReactionPresetId(value)) {

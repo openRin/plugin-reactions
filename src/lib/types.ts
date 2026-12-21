@@ -96,12 +96,16 @@ export function normalizeReactionsConfig(raw: unknown): ReactionsConfig {
   const r = raw as Record<string, unknown>;
   const preset: ReactionPresetId = isReactionPresetId(r.preset) ? r.preset : "geek";
   const promptText =
-    typeof r.promptText === "string" ? r.promptText.trim().slice(0, REACTIONS_MAX_PROMPT_LENGTH) : "";
+    typeof r.promptText === "string"
+      ? r.promptText.trim().slice(0, REACTIONS_MAX_PROMPT_LENGTH)
+      : "";
   const rawTipUrl =
     typeof r.tipUrl === "string" ? r.tipUrl.trim().slice(0, REACTIONS_MAX_TIP_URL_LENGTH) : "";
   const tipUrl = isSafeHttpUrl(rawTipUrl) ? rawTipUrl : "";
   const tipLabel =
-    typeof r.tipLabel === "string" ? r.tipLabel.trim().slice(0, REACTIONS_MAX_TIP_LABEL_LENGTH) : "";
+    typeof r.tipLabel === "string"
+      ? r.tipLabel.trim().slice(0, REACTIONS_MAX_TIP_LABEL_LENGTH)
+      : "";
   return {
     enabledOnPosts:
       typeof r.enabledOnPosts === "boolean"

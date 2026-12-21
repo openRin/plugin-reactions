@@ -9,11 +9,7 @@ export function getUtcCutoffDayBucket(daysAgo = 7, now = new Date()): string {
   return new Date(cutoffMs).toISOString().slice(0, 10);
 }
 
-export async function computeVoterHash(
-  ip: string,
-  ua: string,
-  dayBucket: string,
-): Promise<string> {
+export async function computeVoterHash(ip: string, ua: string, dayBucket: string): Promise<string> {
   const payload = `${ip}|${ua}|${dayBucket}|rin-reactions`;
   const digest = await crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(payload));
   const bytes = new Uint8Array(digest);

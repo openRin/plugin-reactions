@@ -10,13 +10,13 @@ import {
 } from "./lib/presets.ts";
 import {
   DEFAULT_REACTIONS_CONFIG,
-  REACTIONS_EXTRAS_KEY,
-  REACTIONS_SETTING_KEY,
-  type ReactionsSsrExtras,
   hasReactionsConfigShape,
   isSafeHttpUrl,
   normalizeReactionsConfig,
   parseReactionsConfigJson,
+  REACTIONS_EXTRAS_KEY,
+  REACTIONS_SETTING_KEY,
+  type ReactionsSsrExtras,
   rowsToCountsMap,
 } from "./lib/types.ts";
 
@@ -86,7 +86,9 @@ export const reactionsSsrPlugin = defineSsrPlugin({
         if (subQuery && bindArgs) {
           statements.push(
             db
-              .prepare(`SELECT reaction_key, count FROM entry_reactions WHERE entry_id = ${subQuery}`)
+              .prepare(
+                `SELECT reaction_key, count FROM entry_reactions WHERE entry_id = ${subQuery}`,
+              )
               .bind(...bindArgs),
           );
         }
@@ -117,9 +119,10 @@ export const reactionsSsrPlugin = defineSsrPlugin({
         if (mode !== "entry") return null;
 
         const entry = model.entry as SsrEntryShape | undefined;
-        const entryId = typeof entry?.id === "number" && Number.isInteger(entry.id) && entry.id > 0
-          ? entry.id
-          : null;
+        const entryId =
+          typeof entry?.id === "number" && Number.isInteger(entry.id) && entry.id > 0
+            ? entry.id
+            : null;
         if (!entryId) return null;
 
         const siteView = site as SsrSiteShape;
@@ -143,7 +146,7 @@ export const reactionsSsrPlugin = defineSsrPlugin({
             aria-label={prompt}
           >
             {prompt ? <p class="rin-reactions-prompt">{prompt}</p> : null}
-            <div class="rin-reactions-list" role="group">
+            <fieldset class="rin-reactions-list">
               {items.map((item) => {
                 const count = Math.max(0, Math.floor(Number(counts[item.key] ?? 0)));
                 const label = getReactionLabel(item, locale);
@@ -183,7 +186,7 @@ export const reactionsSsrPlugin = defineSsrPlugin({
                   <span>{tipLabel}</span>
                 </a>
               ) : null}
-            </div>
+            </fieldset>
             {renderIsland({
               name: "reactions:reactions",
               hydrate: "idle",

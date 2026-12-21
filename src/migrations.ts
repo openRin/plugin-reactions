@@ -1,9 +1,6 @@
 import type { PluginMigration } from "@openrin/plugin-kernel/server";
 
-export const REACTIONS_OWNED_TABLES = [
-  "entry_reactions",
-  "entry_reaction_votes",
-] as const;
+export const REACTIONS_OWNED_TABLES = ["entry_reactions", "entry_reaction_votes"] as const;
 
 export const REACTIONS_MIGRATIONS: readonly PluginMigration[] = [
   {

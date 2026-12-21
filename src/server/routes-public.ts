@@ -5,11 +5,7 @@ import { AppError, validateJson } from "@openrin/server/errors";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { parseIdParam } from "@openrin/server/utils";
 import { isReactionKeyInPreset } from "../lib/presets.ts";
-import {
-  type ToggleReactionInput,
-  ToggleReactionSchema,
-  sumCounts,
-} from "../lib/types.ts";
+import { sumCounts, type ToggleReactionInput, ToggleReactionSchema } from "../lib/types.ts";
 import { registerReactionsServerErrors } from "./errors.ts";
 import {
   computeVoterHash,
@@ -17,11 +13,7 @@ import {
   getUtcCutoffDayBucket,
   getUtcDayBucket,
 } from "./hash.ts";
-import {
-  readEntryReactionCounts,
-  readReactionsConfig,
-  toggleReactionVote,
-} from "./storage.ts";
+import { readEntryReactionCounts, readReactionsConfig, toggleReactionVote } from "./storage.ts";
 
 export function createPublicReactionsRoutes() {
   registerReactionsServerErrors();
