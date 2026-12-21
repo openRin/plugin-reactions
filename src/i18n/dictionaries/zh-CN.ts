@@ -29,5 +29,13 @@ export const reactionsAdmin = {
     topOpenPost: "在新标签页打开文章",
     topEditEntry: "编辑文章",
     topTotalSuffix: "次互动",
+    topViewDetails: "查看互动详情",
+    detailTitle: "互动详情",
+    detailTotal: "共 {{count}} 次互动",
+    detailOpenPost: "查看文章",
+    detailEditEntry: "编辑文章",
+    detailViewComments: "查看评论",
+    detailClose: "关闭",
+    detailEmpty: "暂无互动明细记录。",
   },
 } as const;

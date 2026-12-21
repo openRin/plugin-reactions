@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { sessionState, toastApiError, useAdminI18n } from "@openrin/admin-runtime";
 import { RinCard, RinColumn, RinRow } from "@openrin/ui";
-import { ExternalLink, Pencil, SmilePlus } from "lucide-vue-next";
+import { ChevronRight, ExternalLink, Pencil, SmilePlus } from "lucide-vue-next";
 import { onMounted, ref } from "vue";
+import type { ReactionPresetId } from "../lib/presets.ts";
 import type { TopReactedEntryDTO } from "../lib/types.ts";
 import { reactionsApi } from "./api.ts";
+import TopReactionDetailDialog from "./TopReactionDetailDialog.vue";
 
 const { t } = useAdminI18n();
 const loading = ref(true);
 const items = ref<TopReactedEntryDTO[]>([]);
+const selectedEntry = ref<TopReactedEntryDTO | null>(null);
+const activePreset = ref<ReactionPresetId>("geek");
 
 function canReadTop(): boolean {
   const role = sessionState.user?.role;
@@ -34,8 +38,14 @@ onMounted(async () => {
     return;
   }
   try {
-    const res = await reactionsApi.getTop(10);
-    items.value = Array.isArray(res.items) ? res.items : [];
+    const [topRes, cfgRes] = await Promise.all([
+      reactionsApi.getTop(10),
+      reactionsApi.getConfig().catch(() => null),
+    ]);
+    items.value = Array.isArray(topRes.items) ? topRes.items : [];
+    if (cfgRes?.preset) {
+      activePreset.value = cfgRes.preset;
+    }
   } catch (err) {
     toastApiError(err, t("reactions.topLoadFailed"));
   } finally {
@@ -78,9 +88,16 @@ onMounted(async () => {
           </a>
 
           <RinRow :gap="2" align="center" class="reactions-top-meta">
-            <span class="reactions-top-total">
-              {{ item.totalCount }} {{ t("reactions.topTotalSuffix") }}
-            </span>
+            <button
+              type="button"
+              class="reactions-top-detail-btn"
+              :title="t('reactions.topViewDetails')"
+              :aria-label="`${item.title}: ${item.totalCount} ${t('reactions.topTotalSuffix')}`"
+              @click="selectedEntry = item"
+            >
+              <span>{{ item.totalCount }} {{ t("reactions.topTotalSuffix") }}</span>
+              <ChevronRight :size="12" class="reactions-top-chevron" />
+            </button>
             <a
               :href="editPath(item)"
               class="rin-button reactions-top-edit"
@@ -95,6 +112,12 @@ onMounted(async () => {
         </li>
       </ul>
     </RinColumn>
+
+    <TopReactionDetailDialog
+      :entry="selectedEntry"
+      :preset="activePreset"
+      @close="selectedEntry = null"
+    />
   </RinCard>
 </template>
 
@@ -168,11 +191,46 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
-.reactions-top-total {
-  font-variant-numeric: tabular-nums;
+.reactions-top-detail-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: var(--rin-radius-sm);
+  background: transparent;
+  font: inherit;
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
   color: var(--rin-text-muted);
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--rin-motion-fast),
+    background-color var(--rin-motion-fast),
+    border-color var(--rin-motion-fast);
+
+  &:hover {
+    color: var(--rin-text);
+    background: var(--rin-surface-muted);
+    border-color: var(--rin-border);
+
+    .reactions-top-chevron {
+      opacity: 1;
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--rin-accent);
+    outline-offset: 1px;
+  }
+}
+
+.reactions-top-chevron {
+  flex-shrink: 0;
+  opacity: 0.55;
+  transition: opacity var(--rin-motion-fast);
 }
 
 .reactions-top-edit {

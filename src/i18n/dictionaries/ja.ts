@@ -29,5 +29,13 @@ export const reactionsAdmin = {
     topOpenPost: "新しいタブで記事を開く",
     topEditEntry: "記事を編集",
     topTotalSuffix: "件",
+    topViewDetails: "リアクション内訳を表示",
+    detailTitle: "リアクション内訳",
+    detailTotal: "合計 {{count}} 件",
+    detailOpenPost: "記事を開く",
+    detailEditEntry: "記事を編集",
+    detailViewComments: "コメントを見る",
+    detailClose: "閉じる",
+    detailEmpty: "リアクションの詳細はまだありません。",
   },
 } as const;
