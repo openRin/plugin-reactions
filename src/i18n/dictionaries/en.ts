@@ -30,5 +30,13 @@ export const reactionsAdmin = {
     topOpenPost: "Open post in new tab",
     topEditEntry: "Edit entry",
     topTotalSuffix: "reactions",
+    topViewDetails: "View reaction breakdown",
+    detailTitle: "Reaction Breakdown",
+    detailTotal: "{{count}} total reactions",
+    detailOpenPost: "Open Post",
+    detailEditEntry: "Edit Entry",
+    detailViewComments: "View Comments",
+    detailClose: "Close",
+    detailEmpty: "No reaction details recorded yet.",
   },
 } as const;
