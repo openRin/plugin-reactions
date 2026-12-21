@@ -609,3 +609,11 @@ describe("live count hydration under R2 static mirror", () => {
     expect(like.countEl.textContent).toBe("3");
   });
 });
+
+describe("reactions security regressions", () => {
+  it("rejects credentialed tip URLs", async () => {
+    const { isSafeHttpUrl } = await import("../lib/types.ts");
+    expect(isSafeHttpUrl("https://user:pass@example.com/tip")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/tip")).toBe(true);
+  });
+});
