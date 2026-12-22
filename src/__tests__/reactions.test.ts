@@ -168,7 +168,10 @@ describe("migrations and presets", () => {
 
 describe("public reactions API", () => {
   it("handles idempotent add/remove, never drops below 0, sets no-cache headers, and stores only SHA-256 voter hashes", async () => {
-    const { d1, raw } = createSqliteD1();
+    const { d1, raw } = createSqliteD1({ withEntries: true });
+    raw
+      .prepare("INSERT INTO entries (id, slug, type, status) VALUES (?, ?, ?, ?)")
+      .run(101, "post-101", "post", "published");
     const app = createTestApp(d1, null);
     const clientIp = "203.0.113.42";
 
@@ -267,7 +270,13 @@ describe("public reactions API", () => {
   });
 
   it("rejects reactionKey outside the active preset and prunes stale vote buckets", async () => {
-    const { d1, raw } = createSqliteD1();
+    const { d1, raw } = createSqliteD1({ withEntries: true });
+    raw
+      .prepare("INSERT INTO entries (id, slug, type, status) VALUES (?, ?, ?, ?)")
+      .run(99, "post-99", "post", "published");
+    raw
+      .prepare("INSERT INTO entries (id, slug, type, status) VALUES (?, ?, ?, ?)")
+      .run(100, "draft-100", "post", "draft");
     const app = createTestApp(d1, null);
 
     const invalidRes = await app.fetch(
@@ -301,6 +310,27 @@ describe("public reactions API", () => {
       .query("SELECT * FROM entry_reaction_votes WHERE day_bucket = '2020-01-01'")
       .all();
     expect(stale.length).toBe(0);
+
+    // Rejects nonexistent and draft targets without writing votes or counts
+    const missingRes = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entryId: 99999, reactionKey: "like", action: "add" }),
+      }),
+    );
+    expect(missingRes.status).toBe(404);
+    const draftRes = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entryId: 100, reactionKey: "like", action: "add" }),
+      }),
+    );
+    expect(draftRes.status).toBe(404);
+    expect(
+      raw.query("SELECT * FROM entry_reactions WHERE entry_id IN (100, 99999)").all().length,
+    ).toBe(0);
   });
 });
 
