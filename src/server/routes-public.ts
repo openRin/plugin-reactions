@@ -64,7 +64,16 @@ export function createPublicReactionsRoutes() {
         action: input.action,
         nowIso: now.toISOString(),
         prune: Math.random() < 0.05,
+        enabledOnPosts: config.enabledOnPosts,
+        enabledOnPages: config.enabledOnPages,
       });
+
+      if ("rejected" in result) {
+        if (result.rejected === "not_found") {
+          throw new AppError("NOT_FOUND", 404, "reactions.invalidReactionKey");
+        }
+        throw new AppError("FORBIDDEN", 403, "reactions.invalidReactionKey");
+      }
 
       c.header("Cache-Control", "no-store");
       return c.json(result);

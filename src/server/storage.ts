@@ -79,9 +79,16 @@ export async function toggleReactionVote(
     action?: "add" | "remove";
     nowIso?: string;
     prune?: boolean;
+    enabledOnPosts?: boolean;
+    enabledOnPages?: boolean;
   },
-): Promise<{ counts: Record<string, number>; count: number; active: boolean }> {
+): Promise<
+  | { counts: Record<string, number>; count: number; active: boolean }
+  | { rejected: "not_found" | "disabled" }
+> {
   const nowIso = params.nowIso ?? new Date().toISOString();
+  const allowPost = params.enabledOnPosts !== false ? 1 : 0;
+  const allowPage = params.enabledOnPages !== false ? 1 : 0;
   let effectiveAction: "add" | "remove" = params.action ?? "add";
 
   if (!params.action) {
@@ -94,14 +101,27 @@ export async function toggleReactionVote(
     effectiveAction = existing?.hit ? "remove" : "add";
   }
 
-  const stmts: D1PreparedStatement[] =
-    effectiveAction === "add"
+  const targetGuardSql =
+    "EXISTS (SELECT 1 FROM entries WHERE id = ? AND status = 'published' AND ((type = 'post' AND ? = 1) OR (type = 'page' AND ? = 1)))";
+  const stmts: D1PreparedStatement[] = [
+    db.prepare("SELECT type, status FROM entries WHERE id = ? LIMIT 1").bind(params.entryId),
+    ...(effectiveAction === "add"
       ? [
           db
             .prepare(
-              "INSERT OR IGNORE INTO entry_reaction_votes (entry_id, reaction_key, voter_hash, day_bucket, created_at) VALUES (?, ?, ?, ?, ?)",
+              `INSERT OR IGNORE INTO entry_reaction_votes (entry_id, reaction_key, voter_hash, day_bucket, created_at)
+               SELECT ?, ?, ?, ?, ? WHERE ${targetGuardSql}`,
             )
-            .bind(params.entryId, params.reactionKey, params.voterHash, params.dayBucket, nowIso),
+            .bind(
+              params.entryId,
+              params.reactionKey,
+              params.voterHash,
+              params.dayBucket,
+              nowIso,
+              params.entryId,
+              allowPost,
+              allowPage,
+            ),
           db
             .prepare(
               "INSERT INTO entry_reactions (entry_id, reaction_key, count, updated_at) SELECT ?, ?, 1, ? WHERE changes() > 0 ON CONFLICT(entry_id, reaction_key) DO UPDATE SET count = entry_reactions.count + 1, updated_at = excluded.updated_at",
@@ -111,15 +131,24 @@ export async function toggleReactionVote(
       : [
           db
             .prepare(
-              "DELETE FROM entry_reaction_votes WHERE entry_id = ? AND reaction_key = ? AND voter_hash = ? AND day_bucket = ?",
+              `DELETE FROM entry_reaction_votes WHERE entry_id = ? AND reaction_key = ? AND voter_hash = ? AND day_bucket = ? AND ${targetGuardSql}`,
             )
-            .bind(params.entryId, params.reactionKey, params.voterHash, params.dayBucket),
+            .bind(
+              params.entryId,
+              params.reactionKey,
+              params.voterHash,
+              params.dayBucket,
+              params.entryId,
+              allowPost,
+              allowPage,
+            ),
           db
             .prepare(
               "UPDATE entry_reactions SET count = MAX(0, count - 1), updated_at = ? WHERE entry_id = ? AND reaction_key = ? AND changes() > 0",
             )
             .bind(nowIso, params.entryId, params.reactionKey),
-        ];
+        ]),
+  ];
 
   if (params.prune) {
     stmts.push(
@@ -136,6 +165,19 @@ export async function toggleReactionVote(
   );
 
   const results = await db.batch(stmts);
+  const entryRes = results[0] as
+    | { results?: Array<{ type?: string; status?: string }> }
+    | undefined;
+  const entryRow = entryRes?.results?.[0];
+  if (!entryRow || entryRow.status !== "published") {
+    return { rejected: "not_found" };
+  }
+  const typeAllowed =
+    (entryRow.type === "post" && allowPost === 1) || (entryRow.type === "page" && allowPage === 1);
+  if (!typeAllowed) {
+    return { rejected: "disabled" };
+  }
+
   const countRes = results[results.length - 1] as { results?: ReactionCountRow[] } | undefined;
   const counts = rowsToCountsMap(countRes?.results ?? []);
   return {
