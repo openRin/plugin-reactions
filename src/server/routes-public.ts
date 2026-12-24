@@ -1,6 +1,12 @@
 import { Router } from "@openrin/contracts/router";
 import type { ServerEnv } from "@openrin/server";
-import { AppError, validateJson } from "@openrin/server/errors";
+import { skipD1Bookmark } from "@openrin/server/d1-session";
+import {
+  AppError,
+  isD1ReadOnlyOrQuotaError,
+  localizedErrorPayload,
+  validateJson,
+} from "@openrin/server/errors";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { parseIdParam } from "@openrin/server/utils";
 import { isReactionKeyInPreset } from "../lib/presets.ts";
@@ -38,7 +44,7 @@ export function createPublicReactionsRoutes() {
     rateLimit({ scope: "reactions:toggle", limit: 60, windowSec: 60 }),
     validateJson(ToggleReactionSchema, "reactions.invalidPayload"),
     async (c) => {
-      c.header("X-Rin-Skip-D1-Bookmark", "1");
+      skipD1Bookmark(c);
 
       const db = c.get("rawDb");
       const input = c.req.valid<ToggleReactionInput>("json");
@@ -55,18 +61,32 @@ export function createPublicReactionsRoutes() {
       const cutoffDayBucket = getUtcCutoffDayBucket(7, now);
       const voterHash = await computeVoterHash(ip, ua, dayBucket);
 
-      const result = await toggleReactionVote(db, {
-        entryId: input.entryId,
-        reactionKey: input.reactionKey,
-        voterHash,
-        dayBucket,
-        cutoffDayBucket,
-        action: input.action,
-        nowIso: now.toISOString(),
-        prune: Math.random() < 0.05,
-        enabledOnPosts: config.enabledOnPosts,
-        enabledOnPages: config.enabledOnPages,
-      });
+      let result: Awaited<ReturnType<typeof toggleReactionVote>>;
+      try {
+        result = await toggleReactionVote(db, {
+          entryId: input.entryId,
+          reactionKey: input.reactionKey,
+          voterHash,
+          dayBucket,
+          cutoffDayBucket,
+          action: input.action,
+          nowIso: now.toISOString(),
+          prune: Math.random() < 0.05,
+          enabledOnPosts: config.enabledOnPosts,
+          enabledOnPages: config.enabledOnPages,
+        });
+      } catch (err) {
+        if (err instanceof AppError || !isD1ReadOnlyOrQuotaError(err)) {
+          throw err;
+        }
+        console.warn("[reactions] D1 write unavailable; returning 503 for POST /toggle:", err);
+        c.header("Cache-Control", "no-store");
+        c.header("X-Rin-Degraded", "d1-write-quota");
+        return c.json(
+          await localizedErrorPayload(c, "SERVICE_UNAVAILABLE", "common.d1QuotaExceeded"),
+          503,
+        );
+      }
 
       if ("rejected" in result) {
         if (result.rejected === "not_found") {

@@ -23,7 +23,7 @@ import { REACTIONS_MIGRATIONS } from "../migrations.ts";
 import { computeVoterHash } from "../server/hash.ts";
 import { createAdminReactionsRoutes } from "../server/routes-admin.ts";
 import { createPublicReactionsRoutes } from "../server/routes-public.ts";
-import { toggleReactionVote } from "../server/storage.ts";
+import { readEntryReactionCounts, toggleReactionVote } from "../server/storage.ts";
 import { reactionsSsrPlugin } from "../ssr.tsx";
 
 function createSqliteD1(options?: { withEntries?: boolean; withMigrations?: boolean }) {
@@ -454,6 +454,7 @@ describe("reactionsSsrPlugin and i18n", () => {
         return () => {};
       },
       addNavItem: () => () => {},
+      addProseEmbed: () => () => {},
       addLiveFragment: () => () => {},
       registerEnhancerTrigger: () => () => {},
       extendPageBatch(kind, contributor) {
@@ -642,5 +643,115 @@ describe("reactions security regressions", () => {
     const { isSafeHttpUrl } = await import("../lib/types.ts");
     expect(isSafeHttpUrl("https://user:pass@example.com/tip")).toBe(false);
     expect(isSafeHttpUrl("https://example.com/tip")).toBe(true);
+  });
+});
+
+describe("reactions D1 resilience", () => {
+  it("returns empty counts on missing entry_reactions table and rethrows other errors", async () => {
+    const { d1 } = createSqliteD1({ withMigrations: false });
+    expect(await readEntryReactionCounts(d1, 123)).toEqual({});
+
+    const app = createTestApp(d1, null);
+    const getRes = await app.fetch(new Request("http://test/v1/reactions/123"));
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toEqual({
+      counts: {},
+      total: 0,
+      config: DEFAULT_REACTIONS_CONFIG,
+    });
+
+    const brokenDb = {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => {
+            throw new Error("connection reset");
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    await expect(readEntryReactionCounts(brokenDb, 123)).rejects.toThrow("connection reset");
+  });
+
+  it("degrades POST /toggle to 503 with X-Rin-Degraded and no-store on D1 read-only or quota errors", async () => {
+    const quotaErrors = [
+      new Error("D1_ERROR: daily row write limit exceeded"),
+      new Error("SQLITE_READONLY: attempt to write a readonly database"),
+    ];
+    const origWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+
+    try {
+      for (const failure of quotaErrors) {
+        const db = {
+          prepare: () => ({
+            bind: () => ({
+              first: async () => null,
+              all: async () => {
+                throw failure;
+              },
+              run: async () => {
+                throw failure;
+              },
+            }),
+          }),
+          batch: async () => {
+            throw failure;
+          },
+        } as unknown as D1Database;
+        const app = createTestApp(db, null);
+
+        const res = await app.fetch(
+          new Request("http://test/v1/reactions/toggle", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "add" }),
+          }),
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+        expect(res.headers.get("X-Rin-Degraded")).toBe("d1-write-quota");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        const body = (await res.json()) as {
+          error: { code: string; message: string; messageKey?: string };
+        };
+        expect(body.error.code).toBe("SERVICE_UNAVAILABLE");
+        expect(body.error.messageKey).toBe("common.d1QuotaExceeded");
+        expect(typeof body.error.message).toBe("string");
+        expect(body.error.message.length).toBeGreaterThan(0);
+      }
+      expect(warnings.length).toBe(quotaErrors.length);
+
+      // Non-quota errors must still propagate instead of degrading silently
+      const unexpectedDb = {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => null,
+            all: async () => {
+              throw new Error("boom");
+            },
+            run: async () => {
+              throw new Error("boom");
+            },
+          }),
+        }),
+        batch: async () => {
+          throw new Error("boom");
+        },
+      } as unknown as D1Database;
+      const unexpectedRes = await createTestApp(unexpectedDb, null).fetch(
+        new Request("http://test/v1/reactions/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entryId: 101, reactionKey: "like", action: "add" }),
+        }),
+      );
+      expect(unexpectedRes.status).toBe(500);
+      expect(unexpectedRes.headers.get("X-Rin-Degraded")).toBeNull();
+    } finally {
+      console.warn = origWarn;
+    }
   });
 });
