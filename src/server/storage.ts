@@ -61,11 +61,16 @@ export async function readEntryReactionCounts(
   db: D1Database,
   entryId: number,
 ): Promise<Record<string, number>> {
-  const res = await db
-    .prepare("SELECT reaction_key, count FROM entry_reactions WHERE entry_id = ?")
-    .bind(entryId)
-    .all<ReactionCountRow>();
-  return rowsToCountsMap(res.results ?? []);
+  try {
+    const res = await db
+      .prepare("SELECT reaction_key, count FROM entry_reactions WHERE entry_id = ?")
+      .bind(entryId)
+      .all<ReactionCountRow>();
+    return rowsToCountsMap(res.results ?? []);
+  } catch (err) {
+    if (isMissingTableError(err)) return {};
+    throw err;
+  }
 }
 
 export async function toggleReactionVote(
