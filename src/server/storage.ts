@@ -1,4 +1,10 @@
-import { upsertSiteSettingsWithEpochBump } from "@openrin/core";
+import { isStoredJsonUnchanged, upsertSiteSettingsWithEpochBump } from "@openrin/core";
+import {
+  DEFAULT_POST_PERMALINK_FORMAT,
+  ENTRIES_CONFIG_SETTING_KEY,
+  type PostPermalinkFormat,
+  readPostPermalinkFormatFromEntriesConfig,
+} from "../lib/permalink.ts";
 import {
   DEFAULT_REACTIONS_CONFIG,
   normalizeReactionsConfig,
@@ -21,6 +27,7 @@ interface TopEntryAggRow {
   readonly slug?: string | null;
   readonly type?: string | null;
   readonly status?: string | null;
+  readonly published_at?: string | null;
   readonly title?: string | null;
 }
 
@@ -42,11 +49,31 @@ export async function readReactionsConfig(db: D1Database): Promise<ReactionsConf
   }
 }
 
+export async function readPostPermalinkFormat(db: D1Database): Promise<PostPermalinkFormat> {
+  try {
+    const row = await db
+      .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
+      .bind(ENTRIES_CONFIG_SETTING_KEY)
+      .first<{ value_json?: string }>();
+    return readPostPermalinkFormatFromEntriesConfig(row?.value_json);
+  } catch (err) {
+    if (isMissingTableError(err)) return DEFAULT_POST_PERMALINK_FORMAT;
+    throw err;
+  }
+}
+
 export async function writeReactionsConfig(
   db: D1Database,
   input: ReactionsConfig,
 ): Promise<ReactionsConfig> {
   const normalized = normalizeReactionsConfig(input);
+  const existingRow = await db
+    .prepare("SELECT value_json, is_public FROM site_settings WHERE key = ? LIMIT 1")
+    .bind(REACTIONS_SETTING_KEY)
+    .first<{ value_json?: string; is_public?: number }>();
+  if (existingRow?.is_public !== 1 && isStoredJsonUnchanged(existingRow?.value_json, normalized)) {
+    return parseReactionsConfigJson(existingRow?.value_json);
+  }
   await upsertSiteSettingsWithEpochBump(db, [
     {
       key: REACTIONS_SETTING_KEY,
@@ -174,7 +201,7 @@ export async function toggleReactionVote(
     | { results?: Array<{ type?: string; status?: string }> }
     | undefined;
   const entryRow = entryRes?.results?.[0];
-  if (!entryRow || entryRow.status !== "published") {
+  if (entryRow?.status !== "published") {
     return { rejected: "not_found" };
   }
   const typeAllowed =
@@ -214,6 +241,7 @@ export async function readTopReactedEntries(
           e.slug AS slug,
           e.type AS type,
           e.status AS status,
+          e.published_at AS published_at,
           COALESCE(
             (SELECT t.title FROM entry_translations t WHERE t.entry_id = agg.entry_id ORDER BY t.sort_order ASC, t.id ASC LIMIT 1),
             e.slug
@@ -276,6 +304,7 @@ export async function readTopReactedEntries(
     slug: typeof row.slug === "string" && row.slug ? row.slug : null,
     type: row.type === "page" ? "page" : "post",
     status: typeof row.status === "string" && row.status ? row.status : null,
+    publishedAt: typeof row.published_at === "string" && row.published_at ? row.published_at : null,
     title:
       (typeof row.title === "string" && row.title.trim()) ||
       (typeof row.slug === "string" && row.slug.trim()) ||

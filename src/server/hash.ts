@@ -1,5 +1,9 @@
 const TEXT_ENCODER = new TextEncoder();
 
+export interface ExtractClientIpOptions {
+  readonly trustForwardedFor?: boolean;
+}
+
 export function getUtcDayBucket(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
@@ -9,8 +13,16 @@ export function getUtcCutoffDayBucket(daysAgo = 7, now = new Date()): string {
   return new Date(cutoffMs).toISOString().slice(0, 10);
 }
 
-export async function computeVoterHash(ip: string, ua: string, dayBucket: string): Promise<string> {
-  const payload = `${ip}|${ua}|${dayBucket}|rin-reactions`;
+export async function computeVoterHash(
+  ip: string,
+  ua: string,
+  dayBucket: string,
+  secret?: string,
+): Promise<string> {
+  const normalizedSecret = secret?.trim();
+  const payload = normalizedSecret
+    ? `${ip}|${ua}|${dayBucket}|${normalizedSecret}|rin-reactions`
+    : `${ip}|${ua}|${dayBucket}|rin-reactions`;
   const digest = await crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(payload));
   const bytes = new Uint8Array(digest);
   let hex = "";
@@ -20,12 +32,17 @@ export async function computeVoterHash(ip: string, ua: string, dayBucket: string
   return hex;
 }
 
-export function extractClientIp(headers: {
-  get?: (name: string) => string | null | undefined;
-}): string {
+export function extractClientIp(
+  headers: {
+    get?: (name: string) => string | null | undefined;
+  },
+  options?: ExtractClientIpOptions,
+): string {
   const cfIp = headers.get?.("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
-  const forwarded = headers.get?.("x-forwarded-for")?.split(",")[0]?.trim();
-  if (forwarded) return forwarded;
+  if (cfIp) return cfIp.slice(0, 64);
+  if (options?.trustForwardedFor) {
+    const forwarded = headers.get?.("x-forwarded-for")?.split(",")[0]?.trim();
+    if (forwarded) return forwarded.slice(0, 64);
+  }
   return "anon";
 }

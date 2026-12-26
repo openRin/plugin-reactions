@@ -4,7 +4,12 @@ import { requireAnyPermission, requirePermission } from "@openrin/server/auth";
 import { validateJson } from "@openrin/server/errors";
 import { type ReactionsConfigInput, ReactionsConfigSchema } from "../lib/types.ts";
 import { registerReactionsServerErrors } from "./errors.ts";
-import { readReactionsConfig, readTopReactedEntries, writeReactionsConfig } from "./storage.ts";
+import {
+  readPostPermalinkFormat,
+  readReactionsConfig,
+  readTopReactedEntries,
+  writeReactionsConfig,
+} from "./storage.ts";
 
 export function createAdminReactionsRoutes() {
   registerReactionsServerErrors();
@@ -29,8 +34,12 @@ export function createAdminReactionsRoutes() {
   app.get("/top", requireAnyPermission(["site:manage", "entries:manage:any"]), async (c) => {
     const rawLimit = Number.parseInt(c.req.query("limit") ?? "10", 10);
     const limit = Number.isFinite(rawLimit) ? rawLimit : 10;
-    const items = await readTopReactedEntries(c.get("rawDb"), limit);
-    return c.json({ items });
+    const db = c.get("rawDb");
+    const [items, postPermalinkFormat] = await Promise.all([
+      readTopReactedEntries(db, limit),
+      readPostPermalinkFormat(db),
+    ]);
+    return c.json({ items, postPermalinkFormat });
   });
 
   return app;
