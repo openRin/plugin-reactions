@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Router } from "@openrin/contracts/router";
 import { renderNode, type SsrNode } from "@openrin/jsx";
 import { createKernel } from "@openrin/plugin-kernel";
@@ -12,6 +14,11 @@ import type { ServerEnv } from "@openrin/server";
 import { AppError } from "@openrin/server/errors";
 import { REACTIONS_ADMIN_DICTIONARIES } from "../i18n/index.ts";
 import { applyCountsToButtons, hydrateLiveReactionCounts } from "../island.ts";
+import {
+  buildPublicEntryPath,
+  ENTRIES_CONFIG_SETTING_KEY,
+  readPostPermalinkFormatFromSite,
+} from "../lib/permalink.ts";
 import { getPresetItems, isReactionKeyInPreset, REACTION_PRESETS } from "../lib/presets.ts";
 import {
   DEFAULT_REACTIONS_CONFIG,
@@ -20,10 +27,14 @@ import {
   REACTIONS_SETTING_KEY,
 } from "../lib/types.ts";
 import { REACTIONS_MIGRATIONS } from "../migrations.ts";
-import { computeVoterHash } from "../server/hash.ts";
+import { computeVoterHash, extractClientIp } from "../server/hash.ts";
 import { createAdminReactionsRoutes } from "../server/routes-admin.ts";
 import { createPublicReactionsRoutes } from "../server/routes-public.ts";
-import { readEntryReactionCounts, toggleReactionVote } from "../server/storage.ts";
+import {
+  readEntryReactionCounts,
+  toggleReactionVote,
+  writeReactionsConfig,
+} from "../server/storage.ts";
 import { reactionsSsrPlugin } from "../ssr.tsx";
 
 function createSqliteD1(options?: { withEntries?: boolean; withMigrations?: boolean }) {
@@ -43,7 +54,8 @@ function createSqliteD1(options?: { withEntries?: boolean; withMigrations?: bool
         id INTEGER PRIMARY KEY,
         slug TEXT NOT NULL,
         type TEXT NOT NULL DEFAULT 'post',
-        status TEXT NOT NULL DEFAULT 'published'
+        status TEXT NOT NULL DEFAULT 'published',
+        published_at TEXT
       );
       CREATE TABLE entry_translations (
         id INTEGER PRIMARY KEY,
@@ -435,9 +447,249 @@ describe("admin reactions API", () => {
     expect(fbRes.status).toBe(200);
     const fbBody = (await fbRes.json()) as {
       items: Array<{ entryId: number; title: string; totalCount: number }>;
+      postPermalinkFormat: string;
     };
     expect(fbBody.items[0]?.title).toBe("#42");
     expect(fbBody.items[0]?.totalCount).toBe(7);
+    expect(fbBody.postPermalinkFormat).toBe("/post/:slug");
+  });
+
+  it("returns postPermalinkFormat from entries.config and entry publishedAt on GET /top", async () => {
+    const { d1, raw } = createSqliteD1({ withEntries: true });
+    raw
+      .prepare(
+        "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, 1, '2026-12-19T00:00:00Z')",
+      )
+      .run(
+        ENTRIES_CONFIG_SETTING_KEY,
+        JSON.stringify({ postPermalinkFormat: "/:year/:month/:slug" }),
+      );
+    raw.exec(`
+      INSERT INTO entries (id, slug, type, status, published_at) VALUES (11, 'dated-post', 'post', 'published', '2026-04-19T08:30:00.000Z');
+      INSERT INTO entry_reactions (entry_id, reaction_key, count, updated_at) VALUES (11, 'like', 9, '2026-12-19T02:00:00Z');
+    `);
+
+    const app = createTestApp(d1, "admin");
+    const res = await app.fetch(new Request("http://test/v1/admin/reactions/top"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      items: Array<{
+        entryId: number;
+        slug: string;
+        type: "post" | "page";
+        publishedAt: string | null;
+      }>;
+      postPermalinkFormat: string;
+    };
+    expect(body.postPermalinkFormat).toBe("/:year/:month/:slug");
+    expect(body.items[0]?.publishedAt).toBe("2026-04-19T08:30:00.000Z");
+    expect(buildPublicEntryPath(body.items[0]!, body.postPermalinkFormat)).toBe(
+      "/2026/04/dated-post",
+    );
+  });
+
+  it("skips D1 write and cache.epoch bump when writeReactionsConfig input is unchanged", async () => {
+    const { d1, raw } = createSqliteD1();
+    let batchCalls = 0;
+    const trackedDb = {
+      prepare: (sql: string) => d1.prepare(sql),
+      async batch(stmts: D1PreparedStatement[]) {
+        batchCalls += 1;
+        return d1.batch(stmts);
+      },
+    } as unknown as D1Database;
+
+    const initial = {
+      enabledOnPosts: true,
+      enabledOnPages: false,
+      preset: "feed" as const,
+      promptText: "Leave a reaction",
+      tipUrl: "https://example.com/tip",
+      tipLabel: "Tip",
+    };
+    await writeReactionsConfig(trackedDb, initial);
+    expect(batchCalls).toBe(1);
+    const epochAfterFirst = Number(
+      (
+        raw.query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'").get() as {
+          value_json: string;
+        }
+      ).value_json,
+    );
+    const updatedAtFirst = (
+      raw
+        .query("SELECT updated_at FROM site_settings WHERE key = ?")
+        .get(REACTIONS_SETTING_KEY) as { updated_at: string }
+    ).updated_at;
+
+    // Different key order, identical normalized value -> must skip write & epoch bump
+    await writeReactionsConfig(trackedDb, {
+      tipLabel: "Tip",
+      tipUrl: "https://example.com/tip",
+      promptText: "Leave a reaction",
+      preset: "feed",
+      enabledOnPages: false,
+      enabledOnPosts: true,
+    });
+    expect(batchCalls).toBe(1);
+    const epochAfterNoop = Number(
+      (
+        raw.query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'").get() as {
+          value_json: string;
+        }
+      ).value_json,
+    );
+    const updatedAtNoop = (
+      raw
+        .query("SELECT updated_at FROM site_settings WHERE key = ?")
+        .get(REACTIONS_SETTING_KEY) as { updated_at: string }
+    ).updated_at;
+    expect(epochAfterNoop).toBe(epochAfterFirst);
+    expect(updatedAtNoop).toBe(updatedAtFirst);
+
+    // Changing a field writes and bumps cache.epoch
+    await writeReactionsConfig(trackedDb, { ...initial, promptText: "Updated" });
+    expect(batchCalls).toBe(2);
+    const epochAfterChange = Number(
+      (
+        raw.query("SELECT value_json FROM site_settings WHERE key = 'cache.epoch'").get() as {
+          value_json: string;
+        }
+      ).value_json,
+    );
+    expect(epochAfterChange).toBe(epochAfterFirst + 1);
+
+    // Same JSON but stale is_public = 1 normalizes back to private (is_public = 0)
+    raw.prepare("UPDATE site_settings SET is_public = 1 WHERE key = ?").run(REACTIONS_SETTING_KEY);
+    await writeReactionsConfig(trackedDb, { ...initial, promptText: "Updated" });
+    expect(batchCalls).toBe(3);
+    const rowAfterVisibilityFix = raw
+      .query("SELECT is_public FROM site_settings WHERE key = ?")
+      .get(REACTIONS_SETTING_KEY) as { is_public: number };
+    expect(rowAfterVisibilityFix.is_public).toBe(0);
+  });
+});
+
+describe("permalink resolution, hardened voter hashing, and widget a11y", () => {
+  it("resolves all 5 post permalink formats, page paths, and safe fallbacks", () => {
+    const post = {
+      entryId: 42,
+      slug: "hello-world",
+      type: "post" as const,
+      publishedAt: "2026-04-19T08:30:00.000Z",
+    };
+    expect(buildPublicEntryPath(post, "/post/:slug")).toBe("/post/hello-world");
+    expect(buildPublicEntryPath(post, "/posts/:slug")).toBe("/posts/hello-world");
+    expect(buildPublicEntryPath(post, "/post/:year/:month/:slug")).toBe(
+      "/post/2026/04/hello-world",
+    );
+    expect(buildPublicEntryPath(post, "/:year/:month/:slug")).toBe("/2026/04/hello-world");
+    expect(buildPublicEntryPath(post, "/post/:id")).toBe("/post/42");
+    expect(buildPublicEntryPath(post, "/unknown/:slug")).toBe("/post/hello-world");
+    expect(buildPublicEntryPath({ ...post, publishedAt: null }, "/:year/:month/:slug")).toBe(
+      "/post/hello-world",
+    );
+    expect(
+      buildPublicEntryPath({ ...post, type: "page", slug: "about" }, "/:year/:month/:slug"),
+    ).toBe("/about");
+    expect(buildPublicEntryPath({ entryId: 7, slug: null, type: "post" }, "/post/:slug")).toBe(
+      "/admin/entries/7",
+    );
+
+    expect(readPostPermalinkFormatFromSite(undefined)).toBe("/post/:slug");
+    expect(
+      readPostPermalinkFormatFromSite({
+        publicSettings: { [ENTRIES_CONFIG_SETTING_KEY]: { postPermalinkFormat: "/posts/:slug" } },
+      }),
+    ).toBe("/posts/:slug");
+    expect(
+      readPostPermalinkFormatFromSite({
+        publicSettings: {
+          [ENTRIES_CONFIG_SETTING_KEY]: JSON.stringify({
+            postPermalinkFormat: "/post/:year/:month/:slug",
+          }),
+        },
+      }),
+    ).toBe("/post/:year/:month/:slug");
+    expect(
+      readPostPermalinkFormatFromSite({
+        publicSettings: { [ENTRIES_CONFIG_SETTING_KEY]: "{bad json" },
+      }),
+    ).toBe("/post/:slug");
+  });
+
+  it("ignores spoofable x-forwarded-for by default and mixes optional secret in computeVoterHash", async () => {
+    expect(
+      extractClientIp(
+        new Headers({ "cf-connecting-ip": "203.0.113.10", "x-forwarded-for": "198.51.100.1" }),
+      ),
+    ).toBe("203.0.113.10");
+    expect(extractClientIp(new Headers({ "x-forwarded-for": "198.51.100.1, 10.0.0.1" }))).toBe(
+      "anon",
+    );
+    expect(
+      extractClientIp(new Headers({ "x-forwarded-for": "198.51.100.1, 10.0.0.1" }), {
+        trustForwardedFor: true,
+      }),
+    ).toBe("198.51.100.1");
+    expect(extractClientIp(new Headers({ "cf-connecting-ip": "a".repeat(120) })).length).toBe(64);
+
+    const hDefault = await computeVoterHash("203.0.113.10", "UA/1", "2026-12-26");
+    const hBlank = await computeVoterHash("203.0.113.10", "UA/1", "2026-12-26", "   ");
+    const hSecretA = await computeVoterHash("203.0.113.10", "UA/1", "2026-12-26", "site-secret-a");
+    const hSecretB = await computeVoterHash("203.0.113.10", "UA/1", "2026-12-26", "site-secret-b");
+    expect(hDefault).toMatch(/^[0-9a-f]{64}$/);
+    expect(hBlank).toBe(hDefault);
+    expect(hSecretA).not.toBe(hDefault);
+    expect(hSecretA).not.toBe(hSecretB);
+
+    // POST /toggle mixes c.env.JWT_SECRET into stored voter_hash
+    const { d1, raw } = createSqliteD1({ withEntries: true });
+    raw
+      .prepare("INSERT INTO entries (id, slug, type, status) VALUES (?, ?, ?, ?)")
+      .run(201, "secret-post", "post", "published");
+    const app = createTestApp(d1, null);
+    const res = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": "203.0.113.10",
+          "user-agent": "UA/1",
+        },
+        body: JSON.stringify({ entryId: 201, reactionKey: "like", action: "add" }),
+      }),
+      { JWT_SECRET: "site-secret-env" } as unknown as ServerEnv["Bindings"],
+    );
+    expect(res.status).toBe(200);
+    const voteRow = raw.query("SELECT voter_hash FROM entry_reaction_votes LIMIT 1").get() as {
+      voter_hash: string;
+    };
+    const expected = await computeVoterHash(
+      "203.0.113.10",
+      "UA/1",
+      new Date().toISOString().slice(0, 10),
+      "site-secret-env",
+    );
+    expect(voteRow.voter_hash).toBe(expected);
+  });
+
+  it("removes hardcoded /post/ slug links and respects prefers-reduced-motion in TopReactionsWidget.vue", () => {
+    const widget = readFileSync(
+      resolve(import.meta.dir, "../admin/TopReactionsWidget.vue"),
+      "utf8",
+    );
+    expect(widget).not.toMatch(/\/post\/\$\{item\.slug\}/);
+    expect(widget).toContain("buildPublicEntryPath");
+    expect(widget).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.reactions-top-detail-btn,[\s\S]*?\.reactions-top-chevron[\s\S]*?transition:\s*none/,
+    );
+    const dialog = readFileSync(
+      resolve(import.meta.dir, "../admin/TopReactionDetailDialog.vue"),
+      "utf8",
+    );
+    expect(dialog).not.toMatch(/\/post\/\$\{entry\.slug\}/);
+    expect(dialog).toContain("buildPublicEntryPath");
   });
 });
 

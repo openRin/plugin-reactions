@@ -1,8 +1,10 @@
 import { apiRequest, mutateJson } from "@openrin/admin-runtime";
+import type { PostPermalinkFormat } from "../lib/permalink.ts";
 import type { ReactionsConfig, TopReactedEntryDTO } from "../lib/types.ts";
 
 export interface TopReactionsResponse {
   readonly items: TopReactedEntryDTO[];
+  readonly postPermalinkFormat?: PostPermalinkFormat;
 }
 
 export const reactionsApi = {

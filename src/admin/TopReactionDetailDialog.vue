@@ -4,6 +4,11 @@ import { RinButton, RinColumn, RinDialog, RinRow } from "@openrin/ui";
 import { ExternalLink, MessageSquare, Pencil } from "lucide-vue-next";
 import { computed } from "vue";
 import {
+  buildPublicEntryPath,
+  DEFAULT_POST_PERMALINK_FORMAT,
+  type PostPermalinkFormat,
+} from "../lib/permalink.ts";
+import {
   getPresetItems,
   getReactionLabel,
   REACTION_PRESET_IDS,
@@ -14,6 +19,7 @@ import type { TopReactedEntryDTO } from "../lib/types.ts";
 const props = defineProps<{
   entry: TopReactedEntryDTO | null;
   preset: ReactionPresetId;
+  postPermalinkFormat?: PostPermalinkFormat;
 }>();
 
 const emit = defineEmits<{
@@ -59,7 +65,7 @@ const isPublished = computed(() => {
 const publicHref = computed(() => {
   const entry = props.entry;
   if (!entry?.slug) return "";
-  return entry.type === "page" ? `/${entry.slug}` : `/post/${entry.slug}`;
+  return buildPublicEntryPath(entry, props.postPermalinkFormat ?? DEFAULT_POST_PERMALINK_FORMAT);
 });
 </script>
 

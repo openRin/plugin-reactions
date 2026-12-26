@@ -40,6 +40,7 @@ export interface TopReactedEntryDTO {
   readonly slug: string | null;
   readonly type: "post" | "page";
   readonly status: string | null;
+  readonly publishedAt?: string | null;
   readonly title: string;
   readonly totalCount: number;
   readonly counts: Record<string, number>;

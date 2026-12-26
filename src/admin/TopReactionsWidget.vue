@@ -1,8 +1,19 @@
 <script setup lang="ts">
-import { sessionState, toastApiError, useAdminI18n } from "@openrin/admin-runtime";
+import {
+  adminBootstrapState,
+  sessionState,
+  toastApiError,
+  useAdminI18n,
+} from "@openrin/admin-runtime";
 import { RinCard, RinColumn, RinRow } from "@openrin/ui";
 import { ChevronRight, ExternalLink, Pencil, SmilePlus } from "lucide-vue-next";
 import { onMounted, ref } from "vue";
+import {
+  buildPublicEntryPath,
+  normalizePostPermalinkFormat,
+  type PostPermalinkFormat,
+  readPostPermalinkFormatFromSite,
+} from "../lib/permalink.ts";
 import type { ReactionPresetId } from "../lib/presets.ts";
 import type { TopReactedEntryDTO } from "../lib/types.ts";
 import { reactionsApi } from "./api.ts";
@@ -13,6 +24,9 @@ const loading = ref(true);
 const items = ref<TopReactedEntryDTO[]>([]);
 const selectedEntry = ref<TopReactedEntryDTO | null>(null);
 const activePreset = ref<ReactionPresetId>("geek");
+const postPermalinkFormat = ref<PostPermalinkFormat>(
+  readPostPermalinkFormatFromSite(adminBootstrapState.site),
+);
 
 function canReadTop(): boolean {
   const role = sessionState.user?.role;
@@ -24,8 +38,7 @@ function isPublished(item: TopReactedEntryDTO): boolean {
 }
 
 function publicPath(item: TopReactedEntryDTO): string {
-  if (!item.slug) return `/admin/entries/${item.entryId}`;
-  return item.type === "page" ? `/${item.slug}` : `/post/${item.slug}`;
+  return buildPublicEntryPath(item, postPermalinkFormat.value);
 }
 
 function editPath(item: TopReactedEntryDTO): string {
@@ -43,6 +56,11 @@ onMounted(async () => {
       reactionsApi.getConfig().catch(() => null),
     ]);
     items.value = Array.isArray(topRes.items) ? topRes.items : [];
+    if (topRes.postPermalinkFormat) {
+      postPermalinkFormat.value = normalizePostPermalinkFormat(topRes.postPermalinkFormat);
+    } else {
+      postPermalinkFormat.value = readPostPermalinkFormatFromSite(adminBootstrapState.site);
+    }
     if (cfgRes?.preset) {
       activePreset.value = cfgRes.preset;
     }
@@ -116,6 +134,7 @@ onMounted(async () => {
     <TopReactionDetailDialog
       :entry="selectedEntry"
       :preset="activePreset"
+      :post-permalink-format="postPermalinkFormat"
       @close="selectedEntry = null"
     />
   </RinCard>
@@ -235,5 +254,12 @@ onMounted(async () => {
 
 .reactions-top-edit {
   flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reactions-top-detail-btn,
+  .reactions-top-chevron {
+    transition: none;
+  }
 }
 </style>

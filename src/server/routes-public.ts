@@ -59,7 +59,7 @@ export function createPublicReactionsRoutes() {
       const now = new Date();
       const dayBucket = getUtcDayBucket(now);
       const cutoffDayBucket = getUtcCutoffDayBucket(7, now);
-      const voterHash = await computeVoterHash(ip, ua, dayBucket);
+      const voterHash = await computeVoterHash(ip, ua, dayBucket, c.env?.JWT_SECRET);
 
       let result: Awaited<ReturnType<typeof toggleReactionVote>>;
       try {
