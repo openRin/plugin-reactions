@@ -27,11 +27,12 @@ import {
   REACTIONS_SETTING_KEY,
 } from "../lib/types.ts";
 import { REACTIONS_MIGRATIONS } from "../migrations.ts";
-import { computeVoterHash, extractClientIp } from "../server/hash.ts";
+import { computeVoterHash, extractClientIp, resolveVoterHashSalt } from "../server/hash.ts";
 import { createAdminReactionsRoutes } from "../server/routes-admin.ts";
 import { createPublicReactionsRoutes } from "../server/routes-public.ts";
 import {
   readEntryReactionCounts,
+  readReactionsConfig,
   toggleReactionVote,
   writeReactionsConfig,
 } from "../server/storage.ts";
@@ -690,6 +691,131 @@ describe("permalink resolution, hardened voter hashing, and widget a11y", () => 
     );
     expect(dialog).not.toMatch(/\/post\/\$\{entry\.slug\}/);
     expect(dialog).toContain("buildPublicEntryPath");
+    expect(dialog).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.reaction-detail-fill[\s\S]*?transition:\s*none/,
+    );
+  });
+
+  it("falls back voter salt through JWT_SECRET -> auth.signing_secret -> SITE_ORIGIN", async () => {
+    const { d1, raw } = createSqliteD1({ withEntries: true });
+    raw
+      .prepare("INSERT INTO entries (id, slug, type, status) VALUES (?, ?, ?, ?)")
+      .run(301, "fallback-salt-post", "post", "published");
+
+    // JWT_SECRET wins over auth.signing_secret and SITE_ORIGIN
+    raw
+      .prepare(
+        "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, 0, '2026-12-29T00:00:00Z')",
+      )
+      .run("auth.signing_secret", JSON.stringify("db-secret-str"));
+    expect(
+      await resolveVoterHashSalt(d1, {
+        JWT_SECRET: "env-jwt-secret",
+        SITE_ORIGIN: "https://blog.example.com",
+      }),
+    ).toBe("env-jwt-secret");
+
+    // Plain JSON string in auth.signing_secret when JWT_SECRET unset
+    expect(await resolveVoterHashSalt(d1, { SITE_ORIGIN: "https://blog.example.com" })).toBe(
+      "db-secret-str",
+    );
+
+    // POST /toggle uses auth.signing_secret when JWT_SECRET is unset
+    const app = createTestApp(d1, null);
+    const dbSecretRes = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": "203.0.113.55",
+          "user-agent": "UA/2",
+        },
+        body: JSON.stringify({ entryId: 301, reactionKey: "like", action: "add" }),
+      }),
+      { SITE_ORIGIN: "https://blog.example.com" } as unknown as ServerEnv["Bindings"],
+    );
+    expect(dbSecretRes.status).toBe(200);
+    const today = new Date().toISOString().slice(0, 10);
+    const expectedDbHash = await computeVoterHash("203.0.113.55", "UA/2", today, "db-secret-str");
+    const unsaltedHash = await computeVoterHash("203.0.113.55", "UA/2", today);
+    const storedDbRow = raw.query("SELECT voter_hash FROM entry_reaction_votes LIMIT 1").get() as {
+      voter_hash: string;
+    };
+    expect(storedDbRow.voter_hash).toBe(expectedDbHash);
+    expect(storedDbRow.voter_hash).not.toBe(unsaltedHash);
+
+    // Object form { secret } in auth.signing_secret
+    raw
+      .prepare("UPDATE site_settings SET value_json = ? WHERE key = 'auth.signing_secret'")
+      .run(JSON.stringify({ secret: "db-secret-obj" }));
+    expect(await resolveVoterHashSalt(d1, { SITE_ORIGIN: "https://blog.example.com" })).toBe(
+      "db-secret-obj",
+    );
+
+    // Malformed JSON falls back to SITE_ORIGIN
+    raw
+      .prepare(
+        "UPDATE site_settings SET value_json = '{bad json' WHERE key = 'auth.signing_secret'",
+      )
+      .run();
+    expect(await resolveVoterHashSalt(d1, { SITE_ORIGIN: "https://blog.example.com" })).toBe(
+      "https://blog.example.com",
+    );
+
+    // Missing site_settings row falls back to SITE_ORIGIN via POST /toggle
+    raw.prepare("DELETE FROM site_settings WHERE key = 'auth.signing_secret'").run();
+    raw.prepare("DELETE FROM entry_reaction_votes").run();
+    const originRes = await app.fetch(
+      new Request("http://test/v1/reactions/toggle", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": "203.0.113.66",
+          "user-agent": "UA/3",
+        },
+        body: JSON.stringify({ entryId: 301, reactionKey: "fire", action: "add" }),
+      }),
+      { SITE_ORIGIN: "https://blog.example.com" } as unknown as ServerEnv["Bindings"],
+    );
+    expect(originRes.status).toBe(200);
+    const expectedOriginHash = await computeVoterHash(
+      "203.0.113.66",
+      "UA/3",
+      today,
+      "https://blog.example.com",
+    );
+    const storedOriginRow = raw
+      .query("SELECT voter_hash FROM entry_reaction_votes LIMIT 1")
+      .get() as { voter_hash: string };
+    expect(storedOriginRow.voter_hash).toBe(expectedOriginHash);
+
+    // Missing site_settings table falls back to SITE_ORIGIN
+    const missingTableDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => {
+            throw new Error("no such table: site_settings");
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    expect(
+      await resolveVoterHashSalt(missingTableDb, { SITE_ORIGIN: "https://fallback.example.com" }),
+    ).toBe("https://fallback.example.com");
+
+    // Non-schema D1 error propagates
+    const brokenDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => {
+            throw new Error("D1 network timeout");
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    await expect(
+      resolveVoterHashSalt(brokenDb, { SITE_ORIGIN: "https://fallback.example.com" }),
+    ).rejects.toThrow("D1 network timeout");
   });
 });
 
@@ -899,6 +1025,119 @@ describe("reactions security regressions", () => {
 });
 
 describe("reactions D1 resilience", () => {
+  it("returns default config on missing site_settings table and propagates non-schema D1 errors", async () => {
+    const missingTableDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => {
+            throw new Error("no such table: site_settings");
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    expect(await readReactionsConfig(missingTableDb)).toEqual(DEFAULT_REACTIONS_CONFIG);
+
+    const brokenDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => {
+            throw new Error("connection reset");
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+    await expect(readReactionsConfig(brokenDb)).rejects.toThrow("connection reset");
+  });
+
+  it("degrades PUT /config to 503 with X-Rin-Degraded and X-Rin-Skip-D1-Bookmark on D1 read-only or quota errors", async () => {
+    const quotaErrors = [
+      new Error("D1_ERROR: daily row write limit exceeded"),
+      new Error("SQLITE_READONLY: attempt to write a readonly database"),
+    ];
+    const origWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    const payload = {
+      enabledOnPosts: true,
+      enabledOnPages: false,
+      preset: "feed",
+      promptText: "Leave a reaction",
+      tipUrl: "https://example.com/tip",
+      tipLabel: "Tip",
+    };
+
+    try {
+      for (const failure of quotaErrors) {
+        const db = {
+          prepare: () => ({
+            bind: () => ({
+              first: async () => null,
+              all: async () => {
+                throw failure;
+              },
+              run: async () => {
+                throw failure;
+              },
+            }),
+          }),
+          batch: async () => {
+            throw failure;
+          },
+        } as unknown as D1Database;
+        const app = createTestApp(db, "admin");
+
+        const res = await app.fetch(
+          new Request("http://test/v1/admin/reactions/config", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          }),
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get("X-Rin-Skip-D1-Bookmark")).toBe("1");
+        expect(res.headers.get("X-Rin-Degraded")).toBe("d1-write-quota");
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        const body = (await res.json()) as {
+          error: { code: string; message: string; messageKey?: string };
+        };
+        expect(body.error.code).toBe("SERVICE_UNAVAILABLE");
+        expect(body.error.messageKey).toBe("common.d1QuotaExceeded");
+      }
+      expect(warnings.length).toBe(quotaErrors.length);
+
+      // Non-quota errors must still propagate instead of degrading silently
+      const unexpectedDb = {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => null,
+            all: async () => {
+              throw new Error("boom");
+            },
+            run: async () => {
+              throw new Error("boom");
+            },
+          }),
+        }),
+        batch: async () => {
+          throw new Error("boom");
+        },
+      } as unknown as D1Database;
+      const unexpectedRes = await createTestApp(unexpectedDb, "admin").fetch(
+        new Request("http://test/v1/admin/reactions/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+      );
+      expect(unexpectedRes.status).toBe(500);
+      expect(unexpectedRes.headers.get("X-Rin-Degraded")).toBeNull();
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
   it("returns empty counts on missing entry_reactions table and rethrows other errors", async () => {
     const { d1 } = createSqliteD1({ withMigrations: false });
     expect(await readEntryReactionCounts(d1, 123)).toEqual({});

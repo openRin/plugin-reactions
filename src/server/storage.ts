@@ -44,8 +44,9 @@ export async function readReactionsConfig(db: D1Database): Promise<ReactionsConf
       .bind(REACTIONS_SETTING_KEY)
       .first<{ value_json?: string }>();
     return parseReactionsConfigJson(row?.value_json);
-  } catch {
-    return DEFAULT_REACTIONS_CONFIG;
+  } catch (err) {
+    if (isMissingTableError(err)) return DEFAULT_REACTIONS_CONFIG;
+    throw err;
   }
 }
 
@@ -219,7 +220,7 @@ export async function toggleReactionVote(
   };
 }
 
-function isMissingTableError(error: unknown): boolean {
+export function isMissingTableError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
   return msg.includes("no such table");
 }

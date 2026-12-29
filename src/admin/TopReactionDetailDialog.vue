@@ -232,4 +232,10 @@ const publicHref = computed(() => {
   padding-top: 0.75rem;
   border-top: 1px solid var(--rin-border);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .reaction-detail-fill {
+    transition: none;
+  }
+}
 </style>
