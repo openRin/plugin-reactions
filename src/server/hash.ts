@@ -1,7 +1,45 @@
+import { isMissingTableError } from "./storage.ts";
+
 const TEXT_ENCODER = new TextEncoder();
+const AUTH_SIGNING_SECRET_KEY = "auth.signing_secret";
 
 export interface ExtractClientIpOptions {
   readonly trustForwardedFor?: boolean;
+}
+
+export interface VoterSaltEnv {
+  readonly JWT_SECRET?: string;
+  readonly SITE_ORIGIN?: string;
+}
+
+export async function resolveVoterHashSalt(
+  db: D1Database,
+  env?: VoterSaltEnv,
+): Promise<string | undefined> {
+  const envSecret = env?.JWT_SECRET?.trim();
+  if (envSecret) return envSecret;
+  try {
+    const row = await db
+      .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
+      .bind(AUTH_SIGNING_SECRET_KEY)
+      .first<{ value_json?: string }>();
+    if (row?.value_json) {
+      const parsed = JSON.parse(row.value_json) as unknown;
+      if (typeof parsed === "string" && parsed.trim()) {
+        return parsed.trim();
+      }
+      if (parsed && typeof parsed === "object") {
+        const secret = (parsed as { secret?: unknown }).secret;
+        if (typeof secret === "string" && secret.trim()) return secret.trim();
+      }
+    }
+  } catch (err) {
+    if (!(err instanceof SyntaxError) && !isMissingTableError(err)) {
+      throw err;
+    }
+  }
+  const siteOrigin = env?.SITE_ORIGIN?.trim();
+  return siteOrigin || undefined;
 }
 
 export function getUtcDayBucket(now = new Date()): string {

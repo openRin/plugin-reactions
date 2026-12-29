@@ -17,6 +17,7 @@ import {
   extractClientIp,
   getUtcCutoffDayBucket,
   getUtcDayBucket,
+  resolveVoterHashSalt,
 } from "./hash.ts";
 import { readEntryReactionCounts, readReactionsConfig, toggleReactionVote } from "./storage.ts";
 
@@ -59,7 +60,8 @@ export function createPublicReactionsRoutes() {
       const now = new Date();
       const dayBucket = getUtcDayBucket(now);
       const cutoffDayBucket = getUtcCutoffDayBucket(7, now);
-      const voterHash = await computeVoterHash(ip, ua, dayBucket, c.env?.JWT_SECRET);
+      const salt = await resolveVoterHashSalt(db, c.env);
+      const voterHash = await computeVoterHash(ip, ua, dayBucket, salt);
 
       let result: Awaited<ReturnType<typeof toggleReactionVote>>;
       try {
